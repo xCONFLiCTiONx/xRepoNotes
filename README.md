@@ -1,79 +1,72 @@
-# RepoNotes
+# xRepoNotes
 
-A dark-themed notes system with a Windows desktop client, native Android client, and a shared xServer database for organizing, editing, and formatting Markdown notes tied directly to your Git repositories.
+**xRepoNotes is a dark-themed Markdown sticky-notes and repository notebook suite for Windows, Android, and xServer that keeps project ideas, checklists, and technical notes tied directly to your Git repositories.**
+
+Instead of losing project notes across scattered text files or generic cloud apps, xRepoNotes automatically discovers your local Git repositories, organizes notes into sticky cards or a split-pane Markdown editor, cleans up rough drafts with one-click AI formatting, and syncs across Windows and Android via your own xServer API while keeping a separate local-only Work Notebook completely offline.
+
+---
+
+## Why xRepoNotes?
+
+- **General note apps aren't aware of your Git projects** — you end up searching through flat folders trying to remember which repo a snippet or task belonged to.
+- **Raw scratch notes quickly turn messy** — cleaning up rough thoughts into readable headings, checklists, and code blocks slows you down.
+- **Mixing work and personal notes in one cloud sync is risky** — sensitive work notes shouldn't leak onto personal sync servers.
+- **xRepoNotes keeps every note organized, fast, and under your control** — linking personal notes to real Git repos across Windows and Android while isolating Work Notebook data strictly on-device.
 
 ---
 
 ## Key Features
 
-### 1. Zero-Flash Pure Dark Theme
-- **No White Flash on Launch**: Uses Windows Desktop Window Manager (DWM) cloaking (`DwmSetWindowAttribute`) to keep the window invisible to the compositor until the dark visual tree has fully painted.
-- **True Dark Title Bar & Controls**: Enforces native Windows immersive dark mode captions (`DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_CAPTION_COLOR`). All WPF system controls, context menus, text inputs, scrollbars, dialogs, and combo boxes are themed in dark slate colors (`#0F1115` / `#161A20` / `#1E232B`).
-- **Display & Taskbar Aware**: Automatically calculates window dimensions from `SystemParameters.WorkArea` so the window never overflows a 1920×1080 display or collides with the Windows 11 taskbar. Remembers your resized dimensions across launches.
-
-### 2. Automatic Git Repository Discovery
-- **Configurable Root Directory**: Point the application to your central repos folder (e.g., `C:\Repos` or `D:\Code`).
-- **`.git` Detection**: Filters out ordinary folders and lists **only** projects tracked by Git (detects both standard `.git` directories and worktree/submodule `.git` files).
-- **Non-Blocking Background Scanning**: Repos are scanned asynchronously with an indeterminate progress indicator in the sidebar so the UI never freezes.
-- **Missing Repo Resilience**: If a repository directory is renamed or moved, notes associated with it are preserved and clearly marked as `(not found)`.
-
-### 3. Personal and Work Notebooks
-- **Personal Notebook**: Synced with the central xServer notes database and organized by Git project.
-- **Work Notebook**: A separate local-only notebook stored in `%LOCALAPPDATA%\RepoNotes\work_notebook.db`. Work notes never enter the xServer database or automatic/manual sync.
-- Switch between Personal Notebook and Work Notebook from the main toolbar. Work mode hides project navigation and project assignment.
-
-### 4. Dual Note Views
-- **Sticky Notes Dashboard**:
-  - Grid view of sticky cards displaying project badges, title, content preview, and last-updated timestamps.
-  - **Inline Editing**: Edit titles and markdown bodies directly inside the sticky card without leaving the dashboard.
-- **Large Focused Editor**:
-  - Full-screen split-view editor featuring a monospace markdown input area on the left and a live-rendered FlowDocument preview on the right.
-  - Switch repos on the fly or assign notes to "General".
-  - Press <kbd>Esc</kbd> to return to the dashboard.
-
-### 5. AI Markdown Formatter
-- **Single-Click Cleanup**: Cleans up messy raw notes into proper Markdown with structured bullet points, numbered lists, and fenced code blocks.
-- **Local & Cloud AI Support (Configurable in Settings)**:
-  - **Shared xServer gateway**: Set the AI Server URL to `http://<your-server-ip>:11435/v1` (or your HTTPS gateway URL), fetch the available profiles, and select `xRepoNotes`. This routes formatting requests through the shared `qwen3.5:4b-q4_K_M` model; it does not load a separate model.
-  - **Other local servers**: Compatible with Ollama and OpenAI-compatible local endpoints.
-  - **Cloud Models (Google Gemini)**: Leave the URL blank to use Gemini cloud with an API key.
-  - **Zero Hardcoded Endpoints/Models**: All endpoints and model names are user-configurable in the Settings UI.
-- **Formatting Output Validation**: The response is parsed and checked for a usable Markdown result before it is applied.
-- **Reversible & Cancellable**:
-  - Live progress overlay with a **Cancel** button while waiting for the AI response.
-  - **Undo AI** button allows reverting immediately back to your original pre-formatted draft.
-- **Secure Key Storage**: API keys are encrypted at rest using Windows DPAPI (`ProtectedData.Protect` under `DataProtectionScope.CurrentUser`).
-
-### 6. SQLite Database Storage
-- The Windows client keeps a local SQLite cache and settings at `%LOCALAPPDATA%\RepoNotes\notes.db`. The isolated Work Notebook is stored separately at `%LOCALAPPDATA%\RepoNotes\work_notebook.db` and is never synchronized.
-- When the central xServer API is configured, xServer owns the shared notes database; Windows and Android clients communicate through the API rather than opening a network-shared SQLite file.
-- SQLite uses **WAL mode** (Write-Ahead Logging). Windows notes are auto-saved in the background with a 500ms debounce.
-- The server includes a daily online backup service with integrity verification and 14-day retention.
+- **Automatic Git Repository Discovery** — Scans your configured root code directory in the background for `.git` directories, worktrees, and submodules without freezing the UI, and preserves notes with a `(not found)` marker if a repo moves.
+- **Dual Views: Sticky Dashboard & Split-Pane Editor** — Edit notes inline on color-coded repository sticky cards, or expand into a full-screen monospace Markdown editor with a live rendered preview (`Esc` to return).
+- **Personal Sync & Isolated Work Notebook** — Sync your Personal Notebook across Windows and Android through the central xServer HTTP API, and switch to the Work Notebook for a strictly local-only SQLite database (`work_notebook.db`) that never syncs.
+- **One-Click AI Markdown Formatter** — Turns messy drafts into clean Markdown headings, bullet lists, and fenced code blocks using your own local AI server (such as `http://xserver.local:11435/v1` or Ollama) or an optional Google Gemini key — with live cancel and one-click **Undo AI**.
+- **Zero-Flash Pure Dark Theme & Native Android Client** — Uses DWM cloaking and native dark captions on Windows so the app never flashes white on launch, paired with a native Android client featuring Notes, File Editor, and Settings.
 
 ---
 
-## Central xServer database API
+## How It Works
 
-The `Server/` project provides the central notes API for Windows and Android clients. It owns the SQLite database on xServer; clients communicate over HTTP and never access the database file directly. Configure the Notes API URL and key in Windows Settings; the desktop app keeps a local cache, migrates existing notes on first connection, and refreshes from the server while idle. The Android app connects to the same API. The API uses port `11436`, separate from the shared AI inference gateway on `11435`, and requires an `X-RepoNotes-Key` header. See [Server/README.md](Server/README.md) for deployment, Cloudflare Tunnel, authentication, and migration instructions.
+1. **Point to Your Repos Folder** — Open Settings and choose the parent directory holding your Git repositories; xRepoNotes automatically populates the sidebar with detected projects.
+2. **Capture & Organize Notes** — Press `Ctrl+N` to create a sticky note tagged to the active repository (or General), edit inline, or expand into the split-pane Markdown preview.
+3. **Clean Up with AI (Optional)** — Click **✦ Format** to structure rough notes into clean Markdown via your configured local or cloud AI endpoint, and revert anytime with **Undo AI**.
+4. **Sync Safely Across Devices** — Connect Windows and Android clients to your self-hosted xServer Notes API (`port 11436`) for Personal Notebook sync while keeping Work Notebook data 100% local.
 
-## Native Android app
+---
 
-The native Android project is in [`android/`](android/README.md). It provides the Notes, File editor, and Settings drawer destinations, connects to the central API, encrypts the API key with Android Keystore, and registers Android file-open/share intents. Open the `android/` folder in Android Studio or run `.\android\.build.ps1` to build it.
+## Privacy & Security
 
-**File Editor parity note:** Android currently supports opening and saving text files from Android storage and external apps. The existing xAssistant workspace editor (`~/xAssistant/web/server.py` and `web/static/index.html`) still needs to be ported so folder browsing, multi-file upload, download, and refresh are preserved.
+- **Isolated Local-Only Work Notebook** — Work notes live in a separate `%LOCALAPPDATA%\RepoNotes\work_notebook.db` file and are never sent to xServer or any external service.
+- **Encrypted Credential Storage** — API keys are encrypted at rest with Windows DPAPI (`DataProtectionScope.CurrentUser`) on desktop and Android Keystore on mobile.
+- **Self-Hosted Sync & Zero Hardcoded Endpoints** — All Notes API URLs, AI endpoints, and keys are user-configured; clients talk to your xServer over HTTP with an `X-RepoNotes-Key` header rather than exposing raw SQLite files.
+- **Durable SQLite Storage & Daily Backups** — Uses SQLite WAL mode with 500ms debounced auto-save and server-side daily online backups with integrity verification and 14-day retention.
+
+---
+
+## How It Compares
+
+| Capability | Typical Note Apps | xRepoNotes |
+|---|---|---|
+| **Git Repository Awareness** | Manual folders or tags only | Automatic `.git` discovery & per-repo sticky cards |
+| **Work / Personal Separation** | All notes synced to one cloud account | Synced Personal Notebook + strictly offline Work Notebook |
+| **AI Formatting** | Paid cloud subscriptions | Local Ollama / xServer gateway or optional Gemini + Undo |
+| **Ownership & Hosting** | Proprietary vendor cloud | Self-hosted xServer SQLite API + native Windows & Android |
+
+---
+
+## Central xServer Database API & Android Client
+
+- **Central API (`Server/`)**: Owns the shared SQLite database on xServer (`port 11436`, authenticated with `X-RepoNotes-Key`). Windows keeps a local cache at `%LOCALAPPDATA%\RepoNotes\notes.db`, migrates existing notes on first connection, and refreshes while idle. See [Server/README.md](Server/README.md) for deployment and authentication instructions.
+- **Native Android App (`android/`)**: Provides Notes, File Editor, and Settings drawer destinations, connects to the central API, encrypts keys via Android Keystore, and registers file-open/share intents. Open `android/` in Android Studio or run `.\android\.build.ps1`.
 
 ## Prerequisites
 
 - **Operating System**: Windows 10 (1809+) or Windows 11
 - **Runtime / SDK**: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (or runtime)
 
----
-
 ## Quick Start & Building
 
 ### Using the Build Script (`.build.ps1`)
-
-The repository includes a PowerShell build script [`.build.ps1`](file:///e:/xRepoNotes/.build.ps1) with full automation:
 
 ```powershell
 # Build in Release mode (default)
@@ -92,74 +85,39 @@ The repository includes a PowerShell build script [`.build.ps1`](file:///e:/xRep
 ### Using the .NET CLI
 
 ```powershell
-# Restore and build
 dotnet build -c Release
-
-# Run the app
 dotnet run -c Release
-
-# Publish
 dotnet publish -c Release -o ./publish
 ```
 
----
-
 ## Configuration & Usage
 
-1. **Set your Repos Directory**:
-   - Click the **Settings (gear icon)** button in the top-right toolbar.
-   - Click **Browse…** and select the parent folder containing all your Git repositories.
-   - Click **Save**. The sidebar will automatically populate with all detected Git projects.
-2. **Configure AI Note Formatting**:
-   - Open **Settings** (⚙).
-   - **Shared xServer gateway**:
-     - **AI Server URL**: Enter `http://<your-server-ip>:11435/v1` (or your HTTPS gateway URL).
-     - Click **Fetch models** and select **`xRepoNotes`**.
-     - Leave **API Key** blank unless authentication has explicitly been configured on the gateway.
-   - **Other local AI servers**: Enter that server's URL and select one of its available model IDs.
-   - **Cloud AI (Google Gemini)**:
-     - **AI Server URL**: Leave blank.
-     - **AI Model Name**: Enter `gemini-2.5-flash` or leave blank for default.
-     - **API Key**: Enter your Google Gemini API Key.
-3. **Taking Notes**:
-   - Click **＋ New note** or press <kbd>Ctrl</kbd> + <kbd>N</kbd>.
-   - If a repository is selected in the sidebar, the note automatically tags that repository; otherwise it creates a "General" note.
-   - Type or paste your notes into the card.
-   - Click **✦ Format** to let the AI organize the content into clean Markdown.
-   - Click the **Expand (⤢)** button to enter the large split-pane editor.
-
----
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-| :--- | :--- |
-| <kbd>Ctrl</kbd> + <kbd>N</kbd> | Create a new note |
-| <kbd>Esc</kbd> | Close the expanded editor and return to the dashboard |
-| <kbd>Ctrl</kbd> + <kbd>F</kbd> | Focus the search bar |
-
----
+1. **Set your Repos Directory** — Open **Settings** (gear icon), click **Browse…**, select the parent folder containing your Git repositories, and click **Save**.
+2. **Configure AI Note Formatting** — Open **Settings**:
+   - **Shared xServer / local OpenAI-compatible gateway**: Set **AI Server URL** to `http://<your-server-ip>:11435/v1` (or your local HTTPS URL), click **Fetch models**, and select your preferred model/profile.
+   - **Cloud AI (Google Gemini)**: Leave **AI Server URL** blank, enter your model name (e.g., `gemini-2.5-flash`), and provide your Gemini API key.
+3. **Keyboard Shortcuts**:
+   - `Ctrl+N` — Create a new note
+   - `Ctrl+F` — Focus the search bar
+   - `Esc` — Close the expanded editor and return to the dashboard
 
 ## Project Structure
 
-```
-E:\xRepoNotes\
+```text
+xRepoNotes/
 ├── android/                  # Native Android client
 ├── Server/                   # Central xServer API and SQLite backup service
 ├── .build.ps1                # PowerShell build, run, and publish script
-├── README.md                 # Project documentation and guide
-├── RepoNotes.csproj          # .NET 10 WPF project definition
-├── App.xaml / App.xaml.cs    # Application entry point, DB task initialization, unhandled error handler
-├── MainWindow.xaml (.cs)     # Dashboard, sticky cards, search/filter, and full editor
-├── SettingsWindow.xaml (.cs) # Directory configuration, AI server URL, model & key settings
-├── Theme.xaml                # Complete dark palette, control templates, system color overrides
-├── DarkDialog.cs             # Themed modal dialogs (replaces standard white MessageBox)
-├── Models/
-│   └── Models.cs             # NoteVM, RepoColors (hash-based accents), SidebarEntry, RepoChoice
-└── Services/
-    ├── AiFormatter.cs        # Ollama / OpenAI / Gemini client and Markdown response parser
-    ├── Database.cs           # SQLite WAL persistence with DPAPI secret encryption
-    ├── MarkdownRenderer.cs   # Dependency-free Markdown to FlowDocument parser/renderer
-    ├── Native.cs             # DWM cloaking and dark mode titlebar P/Invoke hooks
-    └── RepoScanner.cs        # Non-blocking recursive Git repository scanner
+├── xRepoNotes.csproj         # .NET 10 WPF project definition
+├── App.xaml / App.xaml.cs    # Entry point, DB initialization, error handling
+├── MainWindow.xaml (.cs)     # Sticky dashboard, search/filter, and split-pane editor
+├── SettingsWindow.xaml (.cs) # Repo directory, Notes API, and AI endpoint settings
+├── Theme.xaml                # Complete dark palette and control templates
+├── DarkDialog.cs             # Themed modal dialogs
+├── Models/                   # NoteVM, RepoColors, SidebarEntry, RepoChoice
+└── Services/                 # AiFormatter, Database, MarkdownRenderer, Native, RepoScanner
 ```
+
+## License
+
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for details.
