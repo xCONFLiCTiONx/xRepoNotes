@@ -28,11 +28,14 @@ public sealed class Database
     public const string VaultWorkPrefix = VaultWorkRepoPath + "::";
 
     public static bool IsPersonalRepoPath(string? repoPath) =>
-        string.IsNullOrEmpty(repoPath) || string.Equals(repoPath, PersonalRepoPath, StringComparison.OrdinalIgnoreCase);
+        string.IsNullOrEmpty(repoPath) ||
+        string.Equals(repoPath, PersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(repoPath, "General", StringComparison.OrdinalIgnoreCase) ||
+        (!IsSpecialScopeRepoPath(repoPath) && !repoPath.Contains('\\') && !repoPath.Contains('/'));
 
     public static bool IsProjectsRepoPath(string? repoPath) =>
         string.Equals(repoPath, ProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
-        (!string.IsNullOrEmpty(repoPath) && !IsSpecialScopeRepoPath(repoPath));
+        (!string.IsNullOrEmpty(repoPath) && !IsSpecialScopeRepoPath(repoPath) && (repoPath.Contains('\\') || repoPath.Contains('/')));
 
     public static bool IsWorkRepoPath(string? repoPath) =>
         string.Equals(repoPath, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
@@ -139,7 +142,8 @@ public sealed class Database
                     n.SetRepoPathSilent(ProjectsRepoPath);
                 break;
             case NoteScope.Work:
-                if (!IsWorkRepoPath(n.RepoPath)) n.SetRepoPathSilent(WorkRepoPath);
+                if (string.IsNullOrEmpty(n.RepoPath) || (IsSpecialScopeRepoPath(n.RepoPath) && !IsWorkRepoPath(n.RepoPath)))
+                    n.SetRepoPathSilent(WorkRepoPath);
                 break;
             case NoteScope.VaultPersonal:
                 if (!IsVaultPersonalRepoPath(n.RepoPath))
