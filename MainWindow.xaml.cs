@@ -65,17 +65,27 @@ public partial class MainWindow : Window
     private bool _hasSyncConflict;
 
     private string? _selKey;          // null = all, "" = general, else repo path
-    private string? _selTabKey;       // null = all, "" = general, else custom tab name
+    private string? _selTabKey = "";   // null = all, "" = general, else custom tab name; defaults to General
     private bool _suspendSelection;
     private NoteVM? _open;
     private List<string> _repos = [];
+    private readonly HashSet<NoteScope> _preloadedScopes = [NoteScope.Personal];
+
+    private void EnsureScopeLoaded(NoteScope scope)
+    {
+        if (_preloadedScopes.Contains(scope)) return;
+        _preloadedScopes.Add(scope);
+        var db = DatabaseForScope(scope);
+        var target = NotesForScope(scope);
+        PreloadScope(db, target, scope);
+    }
 
     public MainWindow() : this(new Database()) { }
 
     public MainWindow(Database db)
     {
         InitializeComponent();
-        Native.Attach(this, cloakUntilRendered: false);
+        Native.Attach(this, cloakUntilRendered: true);
 
         _db = db;
         _projectsDb = new Database(remoteEnabled: true, databaseFileName: "projects_notebook.db", scope: NoteScope.Projects);
@@ -90,12 +100,6 @@ public partial class MainWindow : Window
         RestoreWindowBounds();
 
         PreloadScope(_db, _notes, NoteScope.Personal);
-        PreloadScope(_projectsDb, _projectsNotes, NoteScope.Projects);
-        PreloadScope(_workDb, _workNotes, NoteScope.Work);
-        PreloadScope(_vaultPersonalDb, _vaultPersonalNotes, NoteScope.VaultPersonal);
-        PreloadScope(_vaultProjectsDb, _vaultProjectsNotes, NoteScope.VaultProjects);
-        PreloadScope(_vaultWorkDb, _vaultWorkNotes, NoteScope.VaultWork);
-
         MigrateLegacyNotesIfNeeded();
 
         _view = CreateNoteView(_notes, ScopedNoteFilter);
@@ -124,6 +128,41 @@ public partial class MainWindow : Window
         {
             if (!string.IsNullOrWhiteSpace(_db.LastRemoteError))
                 DarkDialog.Show(this, "Central database unavailable", _db.LastRemoteError);
+
+            await Task.Run(() =>
+            {
+                var secondary = new[]
+                {
+                    (db: _projectsDb, target: _projectsNotes, scope: NoteScope.Projects),
+                    (db: _workDb, target: _workNotes, scope: NoteScope.Work),
+                    (db: _vaultPersonalDb, target: _vaultPersonalNotes, scope: NoteScope.VaultPersonal),
+                    (db: _vaultProjectsDb, target: _vaultProjectsNotes, scope: NoteScope.VaultProjects),
+                    (db: _vaultWorkDb, target: _vaultWorkNotes, scope: NoteScope.VaultWork)
+                };
+
+                foreach (var item in secondary)
+                {
+                    var loaded = item.db.LoadLocalNotes();
+                    var defaultRepo = Database.DefaultRepoPathFor(item.scope);
+                    foreach (var n in loaded)
+                    {
+                        if (item.scope != NoteScope.Personal && item.scope != NoteScope.Work && string.IsNullOrEmpty(n.RepoPath))
+                            n.SetRepoPathSilent(defaultRepo);
+                        n.Edited += OnEdited;
+                    }
+
+                    Dispatcher.Invoke(() =>
+                    {
+                        foreach (var n in loaded)
+                        {
+                            if (!item.target.Contains(n))
+                                item.target.Add(n);
+                        }
+                        _preloadedScopes.Add(item.scope);
+                    });
+                }
+            });
+
             await ReloadReposAsync();
             _syncTimer.Start();
         };
@@ -759,7 +798,9 @@ public partial class MainWindow : Window
         if (_projectsNotes.Count == 0 && _notes.Count > 0)
         {
             var projectNotesToMigrate = _notes
-                .Where(n => !string.IsNullOrEmpty(n.RepoPath) && !Database.IsSpecialScopeRepoPath(n.RepoPath))
+                .Where(n => !string.IsNullOrEmpty(n.RepoPath) &&
+                            !Database.IsSpecialScopeRepoPath(n.RepoPath) &&
+                            (n.RepoPath.Contains('\\') || n.RepoPath.Contains('/')))
                 .ToList();
             if (projectNotesToMigrate.Count > 0)
             {
@@ -936,11 +977,12 @@ public partial class MainWindow : Window
 
         StopCardDragScroll();
         _activeScope = targetScope;
+        EnsureScopeLoaded(targetScope);
         if (!_isVaultMode) _lastNonVaultScope = targetScope;
 
         SearchBox.Clear();
         _selKey = null;
-        _selTabKey = null;
+        _selTabKey = (targetScope is NoteScope.Personal or NoteScope.Work) ? "" : null;
         ApplyActiveScopeUi();
 
         RefreshView();
@@ -1550,7 +1592,13 @@ public partial class MainWindow : Window
 
     private void CardViewer_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        // Default WPF context menu opens
+        e.Handled = true;
+        var src = (sender as FrameworkElement) ?? (e.Source as FrameworkElement);
+        if (src == null || NoteOf(src) is not { } note) return;
+
+        var menu = BuildNoteContextMenu(note, includeCopySelectAll: true);
+        menu.PlacementTarget = src;
+        menu.IsOpen = true;
     }
 
     private void CardMoveMenu_Click(object sender, RoutedEventArgs e)
@@ -1565,38 +1613,80 @@ public partial class MainWindow : Window
         ShowMoveMenu(sender as FrameworkElement, note);
     }
 
+    private List<string> GetAllTabsForScope(NoteScope scope)
+    {
+        var db = DatabaseForScope(scope);
+        var notes = NotesForScope(scope);
+        var tabs = db.GetCustomTabs();
+        var known = new HashSet<string>(tabs, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var repo in notes.Select(n => n.RepoPath)
+                     .Where(p => !string.IsNullOrEmpty(p) && !known.Contains(p) && !Database.IsSpecialScopeRepoPath(p))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            tabs.Add(repo);
+        }
+        return tabs;
+    }
+
     private void ShowMoveMenu(FrameworkElement? targetElement, NoteVM note)
     {
         if (targetElement == null) return;
+        var menu = BuildNoteContextMenu(note, includeCopySelectAll: false);
+        menu.PlacementTarget = targetElement;
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu BuildNoteContextMenu(NoteVM note, bool includeCopySelectAll)
+    {
         var menu = new ContextMenu();
         var currentScope = ScopeForNote(note);
 
-        if (_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work)
+        if (includeCopySelectAll)
         {
-            var quickNewTabItem = new MenuItem { Header = "＋ Move to a new tab…" };
-            quickNewTabItem.Click += (_, _) =>
+            var copyItem = new MenuItem { Header = "Copy", Command = System.Windows.Input.ApplicationCommands.Copy };
+            menu.Items.Add(copyItem);
+
+            var selectAllItem = new MenuItem { Header = "Select All", Command = System.Windows.Input.ApplicationCommands.SelectAll };
+            menu.Items.Add(selectAllItem);
+
+            menu.Items.Add(new Separator());
+        }
+
+        bool isVaultNote = currentScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+        if (isVaultNote)
+        {
+            var restoreTargetScope = currentScope switch
             {
-                var newTabName = DarkInputDialog.Show(this, "New Tab", $"Enter name for new tab in {ViewTitle.Text}:");
-                if (!string.IsNullOrWhiteSpace(newTabName))
-                {
-                    var activeDb = ActiveDatabase;
-                    activeDb.AddCustomTab(newTabName);
-                    MoveNoteToScope(note, _activeScope, newTabName);
-                }
+                NoteScope.VaultProjects => NoteScope.Projects,
+                NoteScope.VaultWork => NoteScope.Work,
+                _ => NoteScope.Personal
             };
-            menu.Items.Add(quickNewTabItem);
+            var restoreScopeName = restoreTargetScope switch
+            {
+                NoteScope.Projects => "Projects Notebook",
+                NoteScope.Work => "Work Notebook",
+                _ => "Personal Notebook"
+            };
+            var restoreItem = new MenuItem { Header = $"↩ Restore to {restoreScopeName}" };
+            restoreItem.Click += (_, _) => MoveNoteToScope(note, restoreTargetScope);
+            menu.Items.Add(restoreItem);
             menu.Items.Add(new Separator());
         }
 
         // 1. Personal Notebook Submenu
         var personalMenu = new MenuItem { Header = "📓 Personal Notebook" };
-        var personalTabs = _db.GetCustomTabs();
+        var personalTabs = GetAllTabsForScope(NoteScope.Personal);
         AddTabSubmenuItems(personalMenu, note, NoteScope.Personal, personalTabs);
         menu.Items.Add(personalMenu);
 
         // 2. Projects Notebook Submenu
         var projectsMenu = new MenuItem { Header = "📁 Projects Notebook" };
-        var projectsAllItem = new MenuItem { Header = "All notes", IsEnabled = !(currentScope == NoteScope.Projects && string.IsNullOrEmpty(note.RepoPath)) };
+        var projectsAllItem = new MenuItem
+        {
+            Header = "All notes",
+            IsEnabled = !(currentScope == NoteScope.Projects && string.IsNullOrEmpty(note.RepoPath))
+        };
         projectsAllItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.Projects, "");
         projectsMenu.Items.Add(projectsAllItem);
 
@@ -1606,7 +1696,11 @@ public partial class MainWindow : Window
             foreach (var repoPath in _repos)
             {
                 var repoName = Path.GetFileName(repoPath);
-                var repoItem = new MenuItem { Header = repoName, IsEnabled = !(currentScope == NoteScope.Projects && string.Equals(note.RepoPath, repoPath, StringComparison.OrdinalIgnoreCase)) };
+                var repoItem = new MenuItem
+                {
+                    Header = repoName,
+                    IsEnabled = !(currentScope == NoteScope.Projects && string.Equals(note.RepoPath, repoPath, StringComparison.OrdinalIgnoreCase))
+                };
                 repoItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.Projects, repoPath);
                 projectsMenu.Items.Add(repoItem);
             }
@@ -1615,7 +1709,7 @@ public partial class MainWindow : Window
 
         // 3. Work Notebook Submenu
         var workMenu = new MenuItem { Header = "💼 Work Notebook" };
-        var workTabs = _workDb.GetCustomTabs();
+        var workTabs = GetAllTabsForScope(NoteScope.Work);
         AddTabSubmenuItems(workMenu, note, NoteScope.Work, workTabs);
         menu.Items.Add(workMenu);
 
@@ -1634,8 +1728,7 @@ public partial class MainWindow : Window
         vaultWorkItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.VaultWork);
         menu.Items.Add(vaultWorkItem);
 
-        menu.PlacementTarget = targetElement;
-        menu.IsOpen = true;
+        return menu;
     }
 
     private void AddTabSubmenuItems(MenuItem parentMenu, NoteVM note, NoteScope targetScope, List<string> customTabs)
@@ -1697,16 +1790,44 @@ public partial class MainWindow : Window
     private void MoveToVaultProjects_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultProjects);
     private void MoveToVaultWork_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultWork);
 
+    private static ContextMenu? GetParentContextMenu(MenuItem menuItem)
+    {
+        DependencyObject current = menuItem;
+        while (current != null)
+        {
+            if (current is ContextMenu cm) return cm;
+            if (current is MenuItem mi) current = mi.Parent;
+            else break;
+        }
+        return null;
+    }
+
     private (NoteVM? note, FrameworkElement? target) GetNoteAndTargetElementFromMenuItem(object sender)
     {
-        if (sender is MenuItem { Parent: ContextMenu { PlacementTarget: FrameworkElement target } })
-            return (NoteOf(target), target);
+        if (sender is MenuItem mi)
+        {
+            var cm = GetParentContextMenu(mi);
+            if (cm?.PlacementTarget is FrameworkElement target)
+            {
+                var note = NoteOf(target);
+                if (note != null) return (note, target);
+            }
+        }
         return (_open, sender as FrameworkElement);
     }
 
     private void TriggerMoveFromMenuItem(object sender, NoteScope targetScope)
     {
-        var note = NoteOf(sender) ?? (sender is MenuItem { Parent: ContextMenu { PlacementTarget: FrameworkElement target } } ? NoteOf(target) : null) ?? _open;
+        var note = NoteOf(sender);
+        if (note == null && sender is MenuItem mi)
+        {
+            var cm = GetParentContextMenu(mi);
+            if (cm?.PlacementTarget is FrameworkElement target)
+            {
+                note = NoteOf(target);
+            }
+        }
+        note ??= _open;
         if (note != null) MoveNoteToScope(note, targetScope);
     }
 
@@ -1714,6 +1835,8 @@ public partial class MainWindow : Window
     {
         note.IsEditingInline = false;
         var fromScope = ScopeForNote(note);
+        bool isFromVault = fromScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+        bool isToVault = targetScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
 
         FlushSaves();
         if (_dirty.Count > 0)
@@ -1727,8 +1850,21 @@ public partial class MainWindow : Window
         var sourceNotes = NotesForScope(fromScope);
         var targetNotes = NotesForScope(targetScope);
 
+        if (!string.IsNullOrWhiteSpace(targetTab) && !Database.IsSpecialScopeRepoPath(targetTab))
+        {
+            targetDb.AddCustomTab(targetTab);
+        }
+
         string targetRepoPath;
-        if (targetScope is NoteScope.Personal or NoteScope.Work)
+        if (isToVault)
+        {
+            targetRepoPath = Database.EncodeVaultRepoPath(targetScope, targetTab ?? note.RepoPath);
+        }
+        else if (isFromVault && targetTab == null)
+        {
+            targetRepoPath = Database.RestoreRepoPathFromVault(targetScope, note.RepoPath);
+        }
+        else if (targetScope is NoteScope.Personal or NoteScope.Work)
         {
             targetRepoPath = targetTab ?? "";
         }
@@ -1738,7 +1874,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            targetRepoPath = Database.EncodeVaultRepoPath(targetScope, targetTab ?? note.RepoPath);
+            targetRepoPath = targetTab ?? "";
         }
 
         var previousRepoPath = note.RepoPath;

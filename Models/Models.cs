@@ -125,6 +125,7 @@ public sealed class NoteVM : INotifyPropertyChanged
         repo ??= "";
         if (string.Equals(_repo, repo, StringComparison.Ordinal)) return;
         _repo = repo;
+        UpdatedUtc = DateTime.UtcNow;
         Raise(nameof(RepoPath));
         Raise(nameof(RepoLabel));
         Raise(nameof(AccentBrush));

@@ -58,24 +58,7 @@
                                                       PreviewMouseLeftButtonUp="CardViewer_PreviewMouseLeftButtonUp"
                                                       LostMouseCapture="CardViewer_LostMouseCapture"
                                                       RequestBringIntoView="CardViewer_RequestBringIntoView"
-                                                      ContextMenuOpening="CardViewer_ContextMenuOpening">
-                                <FlowDocumentScrollViewer.ContextMenu>
-                                    <ContextMenu>
-                                        <MenuItem Command="ApplicationCommands.Copy" Header="Copy"/>
-                                        <MenuItem Command="ApplicationCommands.SelectAll" Header="Select All"/>
-                                        <Separator/>
-                                        <MenuItem Header="Move to Notebook">
-                                            <MenuItem Header="📓 Personal Notebook" Click="MoveToPersonal_Click"/>
-                                            <MenuItem Header="📁 Projects Notebook" Click="MoveToProjects_Click"/>
-                                            <MenuItem Header="💼 Work Notebook" Click="MoveToWork_Click"/>
-                                            <Separator/>
-                                            <MenuItem Header="🔒 Vault — Personal" Click="MoveToVaultPersonal_Click"/>
-                                            <MenuItem Header="🔒 Vault — Projects" Click="MoveToVaultProjects_Click"/>
-                                            <MenuItem Header="🔒 Vault — Work" Click="MoveToVaultWork_Click"/>
-                                        </MenuItem>
-                                    </ContextMenu>
-                                </FlowDocumentScrollViewer.ContextMenu>
-                            </FlowDocumentScrollViewer>
+                                                      ContextMenuOpening="CardViewer_ContextMenuOpening"/>
                             <TextBlock Text="Empty note — click to edit"
                                        Style="{StaticResource Dim}"
                                        FontStyle="Italic"

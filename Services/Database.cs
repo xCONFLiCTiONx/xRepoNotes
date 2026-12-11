@@ -98,7 +98,7 @@ public sealed class Database
         var unwrapped = UnwrapRepoPath(vaultRepoPath);
         return targetScope switch
         {
-            NoteScope.Work => WorkRepoPath,
+            NoteScope.Work => string.IsNullOrWhiteSpace(unwrapped) ? WorkRepoPath : unwrapped,
             NoteScope.Projects => string.IsNullOrWhiteSpace(unwrapped) ? ProjectsRepoPath : unwrapped,
             NoteScope.Personal => "",
             _ => DefaultRepoPathFor(targetScope)
@@ -139,7 +139,8 @@ public sealed class Database
                     n.SetRepoPathSilent(ProjectsRepoPath);
                 break;
             case NoteScope.Work:
-                if (!IsWorkRepoPath(n.RepoPath)) n.SetRepoPathSilent(WorkRepoPath);
+                if (string.IsNullOrEmpty(n.RepoPath) || (IsSpecialScopeRepoPath(n.RepoPath) && !IsWorkRepoPath(n.RepoPath)))
+                    n.SetRepoPathSilent(WorkRepoPath);
                 break;
             case NoteScope.VaultPersonal:
                 if (!IsVaultPersonalRepoPath(n.RepoPath))
