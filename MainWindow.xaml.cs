@@ -1790,16 +1790,44 @@ public partial class MainWindow : Window
     private void MoveToVaultProjects_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultProjects);
     private void MoveToVaultWork_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultWork);
 
+    private static ContextMenu? GetParentContextMenu(MenuItem menuItem)
+    {
+        DependencyObject current = menuItem;
+        while (current != null)
+        {
+            if (current is ContextMenu cm) return cm;
+            if (current is MenuItem mi) current = mi.Parent;
+            else break;
+        }
+        return null;
+    }
+
     private (NoteVM? note, FrameworkElement? target) GetNoteAndTargetElementFromMenuItem(object sender)
     {
-        if (sender is MenuItem { Parent: ContextMenu { PlacementTarget: FrameworkElement target } })
-            return (NoteOf(target), target);
+        if (sender is MenuItem mi)
+        {
+            var cm = GetParentContextMenu(mi);
+            if (cm?.PlacementTarget is FrameworkElement target)
+            {
+                var note = NoteOf(target);
+                if (note != null) return (note, target);
+            }
+        }
         return (_open, sender as FrameworkElement);
     }
 
     private void TriggerMoveFromMenuItem(object sender, NoteScope targetScope)
     {
-        var note = NoteOf(sender) ?? (sender is MenuItem { Parent: ContextMenu { PlacementTarget: FrameworkElement target } } ? NoteOf(target) : null) ?? _open;
+        var note = NoteOf(sender);
+        if (note == null && sender is MenuItem mi)
+        {
+            var cm = GetParentContextMenu(mi);
+            if (cm?.PlacementTarget is FrameworkElement target)
+            {
+                note = NoteOf(target);
+            }
+        }
+        note ??= _open;
         if (note != null) MoveNoteToScope(note, targetScope);
     }
 

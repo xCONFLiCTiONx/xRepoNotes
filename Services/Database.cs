@@ -101,7 +101,7 @@ public sealed class Database
         var unwrapped = UnwrapRepoPath(vaultRepoPath);
         return targetScope switch
         {
-            NoteScope.Work => WorkRepoPath,
+            NoteScope.Work => string.IsNullOrWhiteSpace(unwrapped) ? WorkRepoPath : unwrapped,
             NoteScope.Projects => string.IsNullOrWhiteSpace(unwrapped) ? ProjectsRepoPath : unwrapped,
             NoteScope.Personal => "",
             _ => DefaultRepoPathFor(targetScope)
