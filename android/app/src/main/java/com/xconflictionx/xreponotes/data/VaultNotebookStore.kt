@@ -10,7 +10,7 @@ import java.util.UUID
 
 /**
  * Vault notes live in their own SQLite database and sync with xServer under
- * "Vault - Personal" and "Vault - Work" repo path tags.
+ * "Vault - Personal", "Vault - Projects", and "Vault - Work" repo path tags.
  */
 class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
@@ -62,13 +62,19 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
         title = VAULT_TITLE,
         sections = listOf(
             NoteSection(id = SECTION_PERSONAL_ID, title = "Personal", repoPath = VAULT_PERSONAL_REPO_PATH),
+            NoteSection(id = SECTION_PROJECTS_ID, title = "Projects", repoPath = VAULT_PROJECTS_REPO_PATH),
             NoteSection(id = SECTION_WORK_ID, title = "Work", repoPath = VAULT_WORK_REPO_PATH)
         )
     )
 
     private fun Notebook.asVaultSections(): Notebook {
         val personalPages = sections
-            .filter { !isVaultWorkRepoPath(it.repoPath) && it.id != SECTION_WORK_ID }
+            .filter { isVaultPersonalRepoPath(it.repoPath) || it.id == SECTION_PERSONAL_ID }
+            .flatMap { it.pages }
+            .distinctBy { it.id }
+            .ifEmpty { listOf(NotePage()) }
+        val projectsPages = sections
+            .filter { isVaultProjectsRepoPath(it.repoPath) || it.id == SECTION_PROJECTS_ID }
             .flatMap { it.pages }
             .distinctBy { it.id }
             .ifEmpty { listOf(NotePage()) }
@@ -85,6 +91,12 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
                     title = "Personal",
                     repoPath = VAULT_PERSONAL_REPO_PATH,
                     pages = personalPages
+                ),
+                NoteSection(
+                    id = SECTION_PROJECTS_ID,
+                    title = "Projects",
+                    repoPath = VAULT_PROJECTS_REPO_PATH,
+                    pages = projectsPages
                 ),
                 NoteSection(
                     id = SECTION_WORK_ID,
@@ -136,10 +148,26 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
         val id = optString("id").ifBlank { UUID.randomUUID().toString() }
         val repoPath = optString("repoPath", VAULT_PERSONAL_REPO_PATH)
         val isWork = isVaultWorkRepoPath(repoPath) || id == SECTION_WORK_ID
+        val isProjects = isVaultProjectsRepoPath(repoPath) || id == SECTION_PROJECTS_ID
+        val targetId = when {
+            isWork -> SECTION_WORK_ID
+            isProjects -> SECTION_PROJECTS_ID
+            else -> SECTION_PERSONAL_ID
+        }
+        val targetTitle = when {
+            isWork -> "Work"
+            isProjects -> "Projects"
+            else -> "Personal"
+        }
+        val targetRepo = when {
+            isWork -> VAULT_WORK_REPO_PATH
+            isProjects -> VAULT_PROJECTS_REPO_PATH
+            else -> VAULT_PERSONAL_REPO_PATH
+        }
         return NoteSection(
-            id = if (isWork) SECTION_WORK_ID else SECTION_PERSONAL_ID,
-            title = if (isWork) "Work" else "Personal",
-            repoPath = if (isWork) VAULT_WORK_REPO_PATH else VAULT_PERSONAL_REPO_PATH,
+            id = targetId,
+            title = targetTitle,
+            repoPath = targetRepo,
             pages = (0 until pageArray.length()).map { pageArray.getJSONObject(it).toPage() }
                 .ifEmpty { listOf(NotePage()) }
         )
@@ -160,7 +188,7 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
     companion object {
         const val VAULT_TITLE = "Vault"
         const val SECTION_PERSONAL_ID = "vault-personal"
+        const val SECTION_PROJECTS_ID = "vault-projects"
         const val SECTION_WORK_ID = "vault-work"
     }
 }
-

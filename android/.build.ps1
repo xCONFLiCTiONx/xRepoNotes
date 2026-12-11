@@ -34,6 +34,7 @@ Write-Host "==> Using JAVA_HOME: $env:JAVA_HOME" -ForegroundColor Cyan
 # 2. Build the Release APK (R8 runs automatically when enabled)
 Write-Host "==> Building Release APK with R8 (assembleRelease)..." -ForegroundColor Cyan
 
+Remove-Item Env:ANDROID_PREFS_ROOT -ErrorAction SilentlyContinue
 & .\gradlew.bat :app:assembleRelease
 
 if ($LASTEXITCODE -ne 0) {

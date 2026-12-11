@@ -9,34 +9,38 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -44,23 +48,19 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xconflictionx.xreponotes.data.*
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import com.xconflictionx.xreponotes.util.NoteImageStore
-import com.xconflictionx.xreponotes.util.NotebookSyncEngine
 import com.xconflictionx.xreponotes.ui.theme.cardColorForAccent
 import com.xconflictionx.xreponotes.ui.theme.chipColorForAccent
 import com.xconflictionx.xreponotes.ui.theme.projectAccentColor
 import com.xconflictionx.xreponotes.ui.theme.projectCardColor
 import com.xconflictionx.xreponotes.ui.theme.projectChipColor
 import com.xconflictionx.xreponotes.ui.theme.workNoteAccentColor
-import com.xconflictionx.xreponotes.ui.theme.workNoteHue
+import com.xconflictionx.xreponotes.util.NoteImageStore
+import com.xconflictionx.xreponotes.util.NotebookSyncEngine
 import java.util.UUID
-import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -77,6 +77,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     val canRedo by viewModel.canRedo.collectAsState()
     val searchVisible by viewModel.showSearch.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
+    val repoNotes by viewModel.repoNotes.collectAsState()
     val serverUrl by viewModel.serverUrl.collectAsState()
     val apiKey by viewModel.apiKey.collectAsState()
     val syncing by viewModel.isSyncing.collectAsState()
@@ -92,20 +93,26 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     val isTestingAiConnection by viewModel.isTestingAiConnection.collectAsState()
     val isFormattingAi by viewModel.isFormattingAi.collectAsState()
     val aiDialogInfo by viewModel.aiDialogInfo.collectAsState()
+
     val store = remember { NotebookStore(context) }
+    val projectsStore = remember { ProjectsNotebookStore(context) }
     val workStore = remember { WorkNotebookStore(context) }
     val vaultStore = remember { VaultNotebookStore(context) }
+    val tabStore = remember { TabStore(context) }
+
     val initialNotebooks = remember {
         val existing = store.load()
         val legacyWork = existing.firstOrNull { it.title.equals("Work Notebook", true) }
+        val projects = projectsStore.load()
         val work = workStore.load(legacyWork)
         val vault = vaultStore.load()
         val personal = existing.filterNot {
-            it.title.equals("Work Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+            it.title.equals("Work Notebook", true) || it.title.equals("Projects Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
         }
         if (legacyWork != null) store.save(personal)
-        personal + work + vault
+        personal + projects + work + vault
     }
+
     var notebooks by remember { mutableStateOf(initialNotebooks) }
     var notebookId by remember { mutableStateOf(notebooks.first().id) }
     var sectionId by remember { mutableStateOf(notebooks.first().sections.first().id) }
@@ -113,22 +120,26 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     var destination by remember { mutableStateOf(Destination.NOTES) }
     var drawerOpen by remember { mutableStateOf(false) }
     val drawerScope = rememberCoroutineScope()
+
     var search by remember { mutableStateOf("") }
     var dialog by remember { mutableStateOf("") }
     var dialogValue by remember { mutableStateOf("") }
+    var dialogTargetTab by remember { mutableStateOf("") }
+    var moveTargetNote by remember { mutableStateOf<NotePage?>(null) }
     var linkText by remember { mutableStateOf("") }
     var linkUrl by remember { mutableStateOf("") }
     var pageTitle by remember { mutableStateOf("") }
     var pageContent by remember { mutableStateOf("") }
     var previewMode by remember { mutableStateOf(true) }
-    var noteFilter by remember { mutableStateOf("All Notes") }
-    var selectedProjectSectionId by remember { mutableStateOf<String?>(null) }
+    var selectedTab by remember { mutableStateOf("All notes") }
     var noteOpen by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<NotePage?>(null) }
+
     val preferences = remember { context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE) }
     val legacyPreferences = remember { context.getSharedPreferences("xtexteditor_prefs", Context.MODE_PRIVATE) }
     var fontSize by remember { mutableFloatStateOf(preferences.getFloat("editor_font_size", legacyPreferences.getFloat("editor_font_size", 16f))) }
     var themeChoice by remember { mutableStateOf(preferences.getString("theme", legacyPreferences.getString("theme", "Dark")) ?: "Dark") }
+
     var serverUrlDraft by remember { mutableStateOf(serverUrl) }
     var apiKeyDraft by remember { mutableStateOf(apiKey) }
     var aiUrlDraft by remember { mutableStateOf(aiServerUrl) }
@@ -137,11 +148,13 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     var aiKeyVisible by remember { mutableStateOf(false) }
     var aiModelMenuExpanded by remember { mutableStateOf(false) }
     var undoAiState by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     LaunchedEffect(serverUrl) { serverUrlDraft = serverUrl }
     LaunchedEffect(apiKey) { apiKeyDraft = apiKey }
     LaunchedEffect(aiServerUrl) { aiUrlDraft = aiServerUrl }
     LaunchedEffect(aiModel) { aiModelDraft = aiModel }
     LaunchedEffect(aiApiKey) { aiKeyDraft = aiApiKey }
+
     LaunchedEffect(destination) {
         if (destination == Destination.SETTINGS && aiModels.isEmpty() && (aiServerUrl.isNotBlank() || aiApiKey.isNotBlank())) {
             viewModel.fetchAiModels(aiServerUrl, aiApiKey, silent = true)
@@ -151,20 +164,159 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     val notebook = notebooks.firstOrNull { it.id == notebookId } ?: notebooks.first()
     val section = notebook.sections.firstOrNull { it.id == sectionId } ?: notebook.sections.first()
     val page = section.pages.firstOrNull { it.id == pageId } ?: section.pages.first()
+
+    val activeScope = remember(notebook.title) {
+        when {
+            notebook.title.equals("Work Notebook", true) -> WORK_NOTEBOOK_REPO_PATH
+            notebook.title.equals("Projects Notebook", true) -> PROJECTS_NOTEBOOK_REPO_PATH
+            notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true) -> VaultNotebookStore.VAULT_TITLE
+            else -> PERSONAL_NOTEBOOK_REPO_PATH
+        }
+    }
+
+    var customTabs by remember(activeScope) { mutableStateOf(tabStore.getCustomTabs(activeScope)) }
+    fun refreshTabs() { customTabs = tabStore.getCustomTabs(activeScope) }
+
     fun persistNotebooks(all: List<Notebook>) {
         store.save(all.filterNot {
-            it.title.equals("Work Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+            it.title.equals("Work Notebook", true) || it.title.equals("Projects Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
         })
+        all.firstOrNull { it.title.equals("Projects Notebook", true) }?.let(projectsStore::save)
         all.firstOrNull { it.title.equals("Work Notebook", true) }?.let(workStore::save)
         all.firstOrNull { it.title.equals(VaultNotebookStore.VAULT_TITLE, true) }?.let(vaultStore::save)
     }
+
     fun mutate(transform: (List<Notebook>) -> List<Notebook>) { notebooks = transform(notebooks) }
+
     fun savePage(title: String = pageTitle, body: String = pageContent) {
         pageTitle = title
         pageContent = body
         mutate { all -> all.map { nb -> if (nb.id != notebook.id) nb else nb.copy(sections = nb.sections.map { sec -> if (sec.id != section.id) sec else sec.copy(pages = sec.pages.map { p -> if (p.id == page.id) p.copy(title = title, content = body, updatedAt = System.currentTimeMillis(), isDirty = true) else p }) }) } }
         viewModel.scheduleAutoSync(context)
     }
+
+    val isProjectsNotebook = notebook.title.equals("Projects Notebook", true)
+    val isWorkNotebook = notebook.title.equals("Work Notebook", true)
+    val isVaultNotebook = notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+
+    val availableTabs = remember(notebook, customTabs, repoNotes, activeScope) {
+        val sectionTitles = notebook.sections
+            .map { it.title }
+            .filter { it.isNotBlank() && !isSpecialScopeRepoPath(it) && !it.equals("General", true) && !it.equals("Work Notebook", true) }
+
+        val dbTabs = when {
+            isWorkNotebook -> repoNotes
+                .filter { isWorkRepoPath(it.repoPath) }
+                .map { projectLabel(it.repoPath) }
+                .filter { it.isNotBlank() && !it.equals("General", true) && !isSpecialScopeRepoPath(it) }
+            isProjectsNotebook -> emptyList()
+            else -> repoNotes
+                .filter { isPersonalRepoPath(it.repoPath) }
+                .map { projectLabel(it.repoPath) }
+                .filter { it.isNotBlank() && !it.equals("General", true) && !isSpecialScopeRepoPath(it) }
+        }
+
+        (listOf("General") + sectionTitles + customTabs + dbTabs)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("All notes", true) && !it.equals("All repos", true) && !it.equals("Work Notebook", true) && !isSpecialScopeRepoPath(it) }
+            .distinctBy { it.lowercase() }
+    }
+
+    val availableRepos = remember(notebook, repoNotes) {
+        val fromNotebook = notebook.sections.map { projectLabel(it.repoPath.ifBlank { it.title }) }
+        val fromDb = repoNotes.filter { isProjectsRepoPath(it.repoPath) }.map { projectLabel(it.repoPath) }
+        (fromNotebook + fromDb)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("General", true) && !it.equals("All notes", true) && !it.equals("All repos", true) && !it.equals(PROJECTS_NOTEBOOK_REPO_PATH, true) }
+            .distinctBy { it.lowercase() }
+    }
+
+    fun createNewNoteInActiveNotebook(targetRepoOrTab: String = "") {
+        val chosenRepoOrTab = when {
+            targetRepoOrTab.isNotBlank() -> targetRepoOrTab
+            isProjectsNotebook -> if (selectedTab != "All repos" && selectedTab != "All notes") selectedTab else ""
+            else -> if (selectedTab != "All notes") selectedTab else "General"
+        }
+
+        if (isProjectsNotebook && chosenRepoOrTab.isBlank()) {
+            if (availableRepos.isNotEmpty()) {
+                dialog = "choose_repo_for_new_note"
+            } else {
+                dialogValue = ""
+                dialog = "new_project_repo_note"
+            }
+            return
+        }
+
+        val targetSection = when {
+            isWorkNotebook -> section
+            isProjectsNotebook -> {
+                notebook.sections.firstOrNull {
+                    it.repoPath.equals(chosenRepoOrTab, true) ||
+                    it.title.equals(chosenRepoOrTab, true) ||
+                    projectLabel(it.repoPath).equals(chosenRepoOrTab, true)
+                } ?: NoteSection(
+                    title = chosenRepoOrTab.ifBlank { PROJECTS_NOTEBOOK_REPO_PATH },
+                    repoPath = chosenRepoOrTab.ifBlank { PROJECTS_NOTEBOOK_REPO_PATH }
+                )
+            }
+            isVaultNotebook -> notebook.sections.firstOrNull { isVaultPersonalRepoPath(it.repoPath) } ?: notebook.sections.first()
+            else -> {
+                notebook.sections.firstOrNull {
+                    it.title.equals(chosenRepoOrTab, true) || (chosenRepoOrTab.equals("General", true) && it.repoPath.isBlank())
+                } ?: NoteSection(title = chosenRepoOrTab, repoPath = "")
+            }
+        }
+
+        val rawId = UUID.randomUUID().toString()
+        val cid = when {
+            isWorkNotebook -> "work:$rawId"
+            isProjectsNotebook -> "projects:$rawId"
+            isVaultNotebook -> "vault:$rawId"
+            else -> "local:$rawId"
+        }
+        val newPage = NotePage(
+            id = NotebookSyncEngine.stablePageId(cid),
+            clientId = cid,
+            title = "",
+            content = "",
+            updatedAt = System.currentTimeMillis(),
+            isDirty = true
+        )
+
+        viewModel.setEditingNote(context, true)
+        mutate { all ->
+            all.map { n ->
+                if (n.id == notebook.id) {
+                    var secFound = false
+                    val updatedSections = n.sections.map { sec ->
+                        val isMatch = if (isProjectsNotebook) {
+                            sec.repoPath.equals(targetSection.repoPath, true) || sec.title.equals(targetSection.title, true)
+                        } else {
+                            sec.id == targetSection.id || sec.title.equals(targetSection.title, true)
+                        }
+                        if (isMatch) {
+                            secFound = true
+                            sec.copy(pages = sec.pages.filterNot { it.title.isBlank() && it.content.isBlank() && it.pcId == 0L } + newPage)
+                        } else sec
+                    }
+                    if (!secFound) {
+                        n.copy(sections = updatedSections + targetSection.copy(pages = listOf(newPage)))
+                    } else {
+                        n.copy(sections = updatedSections)
+                    }
+                } else n
+            }
+        }
+
+        sectionId = targetSection.id
+        pageId = newPage.id
+        pageTitle = ""
+        pageContent = ""
+        previewMode = false
+        noteOpen = true
+    }
+
     val isActivelyEditing = destination == Destination.NOTES && noteOpen && !previewMode
     LaunchedEffect(isActivelyEditing) {
         if (isActivelyEditing) {
@@ -174,12 +326,15 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             viewModel.setEditingNote(context, false)
         }
     }
+
     DisposableEffect(Unit) {
         onDispose {
             NotebookSyncEngine.isEditingNote = false
         }
     }
+
     LaunchedEffect(page.id) { pageTitle = page.title; pageContent = page.content }
+
     LaunchedEffect(fileEditorOpenRequestVersion) {
         if (fileEditorOpenRequestVersion > 0) {
             destination = Destination.FILE_EDITOR
@@ -187,9 +342,9 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             drawerOpen = false
         }
     }
+
     LaunchedEffect(notebookRefreshVersion) {
         if (notebookRefreshVersion > 0) {
-            // Never interrupt or overwrite the UI while the user is actively creating or editing a note.
             if (isActivelyEditing) return@LaunchedEffect
 
             val currentNotebookTitle = notebook.title
@@ -197,7 +352,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             val currentPageId = page.id
             val currentPageClientId = page.clientId
             val currentPagePcId = page.pcId
-            val refreshed = store.load() + workStore.load() + vaultStore.load()
+            val refreshed = store.load() + projectsStore.load() + workStore.load() + vaultStore.load()
             notebooks = refreshed
             val selectedNotebook = refreshed.firstOrNull { it.id == notebookId }
                 ?: refreshed.firstOrNull { it.title.equals(currentNotebookTitle, ignoreCase = true) }
@@ -223,15 +378,19 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             }
         }
     }
+
     LaunchedEffect(notebooks) {
         delay(400)
         persistNotebooks(notebooks)
     }
+
     LaunchedEffect(fontSize) {
         preferences.edit().putFloat("editor_font_size", fontSize).apply()
         legacyPreferences.edit().putFloat("editor_font_size", fontSize).apply()
     }
+
     LaunchedEffect(status) { status?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show(); viewModel.clearStatusMessage() } }
+
     fun syncNow() {
         persistNotebooks(notebooks)
         viewModel.triggerManualSync(context)
@@ -278,11 +437,92 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         drawerOpen = false
         drawerScope.launch { drawerState.close() }
     }
+
     LaunchedEffect(drawerOpen) {
         if (drawerOpen) drawerState.open() else drawerState.close()
     }
     LaunchedEffect(drawerState.currentValue) {
         if (drawerState.currentValue == DrawerValue.Closed) drawerOpen = false
+    }
+
+    fun isVaultTargetMatch(sec: NoteSection, targetTabName: String): Boolean {
+        return when {
+            targetTabName.equals("Work", true) || isVaultWorkRepoPath(targetTabName) -> isVaultWorkRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_WORK_ID
+            targetTabName.equals("Projects", true) || isVaultProjectsRepoPath(targetTabName) -> isVaultProjectsRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_PROJECTS_ID
+            else -> isVaultPersonalRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_PERSONAL_ID
+        }
+    }
+
+    fun moveNoteToTarget(noteToMove: NotePage, targetNotebookTitle: String, targetTabName: String) {
+        val isProjectsTarget = targetNotebookTitle.equals("Projects Notebook", true)
+        val isWorkTarget = targetNotebookTitle.equals("Work Notebook", true)
+        val isVaultTarget = targetNotebookTitle.equals(VaultNotebookStore.VAULT_TITLE, true)
+
+        val targetRepoPath = when {
+            isProjectsTarget -> if (targetTabName.isBlank() || targetTabName.equals("General", true)) PROJECTS_NOTEBOOK_REPO_PATH else targetTabName
+            isWorkTarget -> WORK_NOTEBOOK_REPO_PATH
+            isVaultTarget -> targetTabName
+            else -> if (targetTabName.equals("General", true)) "" else targetTabName
+        }
+
+        val targetSectionTitle = if (targetTabName.isNotBlank()) targetTabName else "General"
+
+        val movedPage = noteToMove.copy(
+            updatedAt = System.currentTimeMillis(),
+            isDirty = true
+        )
+
+        // Step 1: Remove from source notebook
+        val afterRemove = notebooks.map { nb ->
+            if (nb.id == notebook.id) {
+                nb.copy(sections = nb.sections.map { sec ->
+                    sec.copy(pages = sec.pages.filterNot { it.id == movedPage.id }.ifEmpty { listOf(NotePage()) })
+                })
+            } else nb
+        }
+
+        // Step 2: Insert into target notebook and target section
+        val updated = afterRemove.map { nb ->
+            if (nb.title.equals(targetNotebookTitle, true)) {
+                var sectionFound = false
+                val updatedSections = nb.sections.map { sec ->
+                    val isMatch = when {
+                        isProjectsTarget -> sec.repoPath.equals(targetRepoPath, true) || sec.title.equals(targetSectionTitle, true) || projectLabel(sec.repoPath).equals(targetSectionTitle, true)
+                        isVaultTarget -> isVaultTargetMatch(sec, targetTabName)
+                        else -> sec.title.equals(targetSectionTitle, true) || (targetSectionTitle.equals("General", true) && sec.repoPath.isBlank())
+                    }
+                    if (isMatch) {
+                        sectionFound = true
+                        sec.copy(
+                            pages = sec.pages.filterNot { (it.title == "New page" || it.title == "New note") && it.content.isBlank() && it.pcId == 0L } + movedPage
+                        )
+                    } else sec
+                }
+
+                if (!sectionFound) {
+                    val newSection = NoteSection(
+                        title = targetSectionTitle,
+                        repoPath = targetRepoPath,
+                        pages = listOf(movedPage)
+                    )
+                    nb.copy(sections = updatedSections + newSection)
+                } else {
+                    nb.copy(sections = updatedSections)
+                }
+            } else nb
+        }
+
+        if (targetTabName.isNotBlank() && !isProjectsTarget && !isWorkTarget && !isVaultTarget) {
+            tabStore.addCustomTab(PERSONAL_NOTEBOOK_REPO_PATH, targetTabName)
+            refreshTabs()
+        }
+
+        notebooks = updated
+        persistNotebooks(updated)
+        viewModel.scheduleAutoSync(context)
+        noteOpen = false
+        previewMode = true
+        Toast.makeText(context, "Note moved to $targetNotebookTitle" + if (targetTabName.isNotBlank()) " ($targetTabName)" else "", Toast.LENGTH_SHORT).show()
     }
 
     ModalNavigationDrawer(
@@ -296,14 +536,17 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                     NavigationDrawerItem(
                         label = { Text("Personal Notebook") },
                         selected = destination == Destination.NOTES &&
+                            !notebook.title.equals("Projects Notebook", true) &&
                             !notebook.title.equals("Work Notebook", true) &&
                             !notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true),
                         onClick = {
                             destination = Destination.NOTES
                             val personal = notebooks.first {
-                                !it.title.equals("Work Notebook", true) && !it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+                                !it.title.equals("Projects Notebook", true) &&
+                                !it.title.equals("Work Notebook", true) &&
+                                !it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
                             }
-                            noteFilter = "All Notes"
+                            selectedTab = "All notes"
                             noteOpen = false
                             notebookId = personal.id
                             sectionId = personal.sections.first().id
@@ -313,12 +556,28 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         icon = { Icon(Icons.Default.Book, null) }
                     )
                     NavigationDrawerItem(
+                        label = { Text("Projects Notebook") },
+                        selected = destination == Destination.NOTES && notebook.title.equals("Projects Notebook", true),
+                        onClick = {
+                            destination = Destination.NOTES
+                            val projects = notebooks.firstOrNull { it.title.equals("Projects Notebook", true) }
+                                ?: Notebook(title = "Projects Notebook")
+                            selectedTab = "All notes"
+                            noteOpen = false
+                            notebookId = projects.id
+                            sectionId = projects.sections.first().id
+                            pageId = projects.sections.first().pages.first().id
+                            closeDrawer()
+                        },
+                        icon = { Icon(Icons.Default.Folder, null) }
+                    )
+                    NavigationDrawerItem(
                         label = { Text("Work Notebook") },
                         selected = destination == Destination.NOTES && notebook.title.equals("Work Notebook", true),
                         onClick = {
                             destination = Destination.NOTES
                             val work = notebooks.first { it.title.equals("Work Notebook", true) }
-                            noteFilter = "All Notes"
+                            selectedTab = "All notes"
                             noteOpen = false
                             notebookId = work.id
                             sectionId = work.sections.first().id
@@ -333,7 +592,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         onClick = {
                             destination = Destination.NOTES
                             val vault = notebooks.first { it.title.equals(VaultNotebookStore.VAULT_TITLE, true) }
-                            noteFilter = "All Notes"
+                            selectedTab = "All notes"
                             noteOpen = false
                             notebookId = vault.id
                             sectionId = vault.sections.first().id
@@ -361,7 +620,12 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         },
                         icon = { Icon(Icons.Default.FolderOpen, null) }
                     )
-                    NavigationDrawerItem(label = { Text("Settings") }, selected = destination == Destination.SETTINGS, onClick = { destination = Destination.SETTINGS; closeDrawer() }, icon = { Icon(Icons.Default.Settings, null) })
+                    NavigationDrawerItem(
+                        label = { Text("Settings") },
+                        selected = destination == Destination.SETTINGS,
+                        onClick = { destination = Destination.SETTINGS; closeDrawer() },
+                        icon = { Icon(Icons.Default.Settings, null) }
+                    )
                 }
             }
         }
@@ -390,51 +654,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                             if (noteOpen) {
                                 val inVault = notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)
                                 IconButton(onClick = {
-                                    val movedPage = page.copy(updatedAt = System.currentTimeMillis(), isDirty = true)
-                                    val targetNotebookTitle = when {
-                                        inVault && isVaultWorkRepoPath(section.repoPath) -> "Work Notebook"
-                                        inVault -> "Personal Notebook"
-                                        else -> VaultNotebookStore.VAULT_TITLE
-                                    }
-                                    val targetSectionMatch: (NoteSection) -> Boolean = when {
-                                        inVault && isVaultWorkRepoPath(section.repoPath) -> { _ -> true }
-                                        inVault -> { sec -> sec.repoPath.isBlank() }
-                                        notebook.title.equals("Work Notebook", true) -> { sec -> isVaultWorkRepoPath(sec.repoPath) }
-                                        else -> { sec -> isVaultPersonalRepoPath(sec.repoPath) }
-                                    }
-                                    val updated = notebooks.map { nb ->
-                                        when {
-                                            nb.id == notebook.id -> nb.copy(sections = nb.sections.map { sec ->
-                                                if (sec.id != section.id) sec
-                                                else sec.copy(pages = sec.pages.filterNot { it.id == movedPage.id }.ifEmpty { listOf(NotePage()) })
-                                            })
-                                            nb.title.equals(targetNotebookTitle, true) -> {
-                                                val targetSec = nb.sections.firstOrNull(targetSectionMatch) ?: nb.sections.first()
-                                                nb.copy(sections = nb.sections.map { sec ->
-                                                    if (sec.id != targetSec.id) sec
-                                                    else sec.copy(pages = sec.pages.filterNot {
-                                                        (it.title == "New page" || it.title == "New note") && it.content.isBlank() && it.pcId == 0L
-                                                    } + movedPage)
-                                                })
-                                            }
-                                            else -> nb
-                                        }
-                                    }
-                                    notebooks = updated
-                                    persistNotebooks(updated)
-                                    viewModel.scheduleAutoSync(context)
-                                    noteOpen = false
-                                    previewMode = true
-                                    Toast.makeText(
-                                        context,
-                                        if (inVault) "Restored from Vault" else "Moved to Vault",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    moveTargetNote = page
+                                    dialog = "move_note"
                                 }) {
-                                    Icon(
-                                        if (inVault) Icons.Default.LockOpen else Icons.Default.Lock,
-                                        if (inVault) "Restore from Vault" else "Move to Vault"
-                                    )
+                                    Icon(Icons.Default.DriveFileMove, "Move note to tab or notebook")
                                 }
                                 IconButton(onClick = { deleteTarget = page }) {
                                     Icon(Icons.Default.Delete, "Delete note", tint = MaterialTheme.colorScheme.error)
@@ -474,37 +697,38 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             Box(Modifier.fillMaxSize().padding(padding).background(MaterialTheme.colorScheme.background)) {
                 when (destination) {
                     Destination.NOTES -> {
-                        var sectionMenu by remember { mutableStateOf(false) }
-                        val isWorkNotebook = notebook.title.equals("Work Notebook", true)
-                        val isVaultNotebook = notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)
                         val matches = remember(notebook, search) {
                             if (search.isBlank()) emptyList()
                             else notebook.sections.flatMap { sec -> sec.pages.map { Triple(notebook, sec, it) } }
                                 .filter { it.third.title.contains(search, true) || it.third.content.contains(search, true) }
                         }
-                        val selectedProjectSection = remember(notebook, selectedProjectSectionId) {
-                            selectedProjectSectionId?.let { id ->
-                                notebook.sections.firstOrNull { it.id == id && it.repoPath.isNotBlank() }
-                            }
-                        }
+
                         val dashboardCards = notebook.sections.flatMap { sec ->
                             sec.pages.filter { it.content.isNotBlank() }.map { sec to it }
                         }.filter { item ->
                             when {
-                                isWorkNotebook -> true
-                                isVaultNotebook -> when (noteFilter) {
+                                isVaultNotebook -> when (selectedTab) {
                                     "Personal" -> isVaultPersonalRepoPath(item.first.repoPath)
+                                    "Projects" -> isVaultProjectsRepoPath(item.first.repoPath)
                                     "Work" -> isVaultWorkRepoPath(item.first.repoPath)
                                     else -> true
                                 }
-                                else -> when (noteFilter) {
-                                    "General" -> item.first.repoPath.isBlank()
-                                    "Project" -> item.first.repoPath.isNotBlank() &&
-                                        (selectedProjectSection == null || item.first.id == selectedProjectSection.id)
-                                    else -> true
+                                isProjectsNotebook -> when {
+                                    selectedTab == "All repos" || selectedTab == "All notes" -> true
+                                    else -> item.first.repoPath.equals(selectedTab, ignoreCase = true) ||
+                                            item.first.title.equals(selectedTab, ignoreCase = true) ||
+                                            projectLabel(item.first.repoPath).equals(selectedTab, ignoreCase = true)
+                                }
+                                else -> when {
+                                    selectedTab == "All notes" -> true
+                                    selectedTab.equals("General", true) -> item.first.title.equals("General", true) || (item.first.title.isBlank() && item.first.repoPath.isBlank()) || item.first.repoPath.equals("General", true)
+                                    else -> item.first.title.equals(selectedTab, ignoreCase = true) ||
+                                            item.first.repoPath.equals(selectedTab, ignoreCase = true) ||
+                                            projectLabel(item.first.repoPath).equals(selectedTab, ignoreCase = true)
                                 }
                             }
                         }
+
                         Column(
                             Modifier
                                 .fillMaxSize()
@@ -519,140 +743,129 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     }
                                 } else {
                                     Text(notebook.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    TextButton(onClick = {
-                                        if (!isWorkNotebook && !isVaultNotebook && noteFilter == "Project" && selectedProjectSection == null) {
-                                            dialog = "no_project"
-                                            return@TextButton
-                                        }
-                                        val targetSection = when {
-                                            isWorkNotebook -> section
-                                            isVaultNotebook && noteFilter == "Work" ->
-                                                notebook.sections.firstOrNull { isVaultWorkRepoPath(it.repoPath) } ?: notebook.sections.last()
-                                            isVaultNotebook ->
-                                                notebook.sections.firstOrNull { isVaultPersonalRepoPath(it.repoPath) } ?: notebook.sections.first()
-                                            noteFilter == "Project" && selectedProjectSection != null -> selectedProjectSection
-                                            else -> notebook.sections.firstOrNull { it.repoPath.isBlank() } ?: notebook.sections.first()
-                                        }
-                                        val p = when {
-                                            isWorkNotebook -> {
-                                                val rawId = nextWorkNoteId(targetSection.pages)
-                                                val cid = "work:$rawId"
-                                                NotePage(id = NotebookSyncEngine.stablePageId(cid), clientId = cid, title = "")
-                                            }
-                                            isVaultNotebook -> {
-                                                val rawId = UUID.randomUUID().toString()
-                                                val cid = "vault:$rawId"
-                                                NotePage(id = NotebookSyncEngine.stablePageId(cid), clientId = cid, title = "")
-                                            }
-                                            else -> {
-                                                val rawId = UUID.randomUUID().toString()
-                                                val cid = "local:$rawId"
-                                                NotePage(id = NotebookSyncEngine.stablePageId(cid), clientId = cid, title = "")
-                                            }
-                                        }
-                                        // Pause sync immediately before opening the new note so launch/background sync cannot race with creation
-                                        viewModel.setEditingNote(context, true)
-                                        mutate { all -> all.map { n -> if (n.id == notebook.id) n.copy(sections = n.sections.map { sec -> if (sec.id == targetSection.id) sec.copy(pages = sec.pages + p) else sec }) else n } }
-                                        sectionId = targetSection.id
-                                        pageId = p.id
-                                        pageTitle = p.title
-                                        pageContent = ""
-                                        previewMode = false
-                                        noteOpen = true
-                                    }) {
+                                    TextButton(onClick = { createNewNoteInActiveNotebook() }) {
                                         Icon(Icons.Default.Add, null)
                                         Text("New note")
                                     }
                                 }
                                 Spacer(Modifier.weight(1f))
                             }
-                            if (!noteOpen && !isWorkNotebook && !isVaultNotebook && noteFilter == "Project") {
-                                Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { sectionMenu = true },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            selectedProjectSection?.title ?: "All Projects",
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = selectedProjectSection?.let { projectAccentColor(it.repoPath) }
-                                                ?: MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose project")
-                                    }
-                                    DropdownMenu(sectionMenu, { sectionMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("All Projects", maxLines = 1) },
-                                            onClick = {
-                                                sectionMenu = false
-                                                selectedProjectSectionId = null
-                                            }
-                                        )
-                                        notebook.sections.filter { it.repoPath.isNotBlank() }.forEach { projectSection ->
-                                            DropdownMenuItem(
-                                                text = { Text(projectSection.title, maxLines = 1, color = projectAccentColor(projectSection.repoPath)) },
-                                                onClick = {
-                                                    sectionMenu = false
-                                                    selectedProjectSectionId = projectSection.id
-                                                    sectionId = projectSection.id
-                                                    projectSection.pages.firstOrNull()?.let { pageId = it.id }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+
+                            // --- TABS / REPOS BAR ---
                             if (!noteOpen && search.isBlank()) {
-                                if (isVaultNotebook) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                                        listOf("All Notes", "Personal", "Work").forEach { filter ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isVaultNotebook) {
+                                        listOf("All notes", "Personal", "Projects", "Work").forEach { tabName ->
                                             FilterChip(
-                                                selected = noteFilter == filter,
-                                                onClick = {
-                                                    noteFilter = filter
-                                                    val target = when (filter) {
-                                                        "Personal" -> notebook.sections.firstOrNull { isVaultPersonalRepoPath(it.repoPath) }
-                                                        "Work" -> notebook.sections.firstOrNull { isVaultWorkRepoPath(it.repoPath) }
-                                                        else -> null
-                                                    }
-                                                    if (target != null) {
-                                                        sectionId = target.id
-                                                        target.pages.firstOrNull()?.let { pageId = it.id }
-                                                    }
-                                                },
-                                                label = { Text(filter) }
+                                                selected = selectedTab == tabName,
+                                                onClick = { selectedTab = tabName },
+                                                label = { Text(tabName) }
                                             )
                                         }
-                                    }
-                                } else if (!isWorkNotebook) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                                        listOf("All Notes", "General", "Project").forEach { filter ->
+                                    } else if (isProjectsNotebook) {
+                                        FilterChip(
+                                            selected = selectedTab == "All repos" || selectedTab == "All notes",
+                                            onClick = { selectedTab = "All repos" },
+                                            label = { Text("All repos") }
+                                        )
+
+                                        availableRepos.forEach { repoName ->
                                             FilterChip(
-                                                selected = noteFilter == filter,
-                                                onClick = {
-                                                    noteFilter = filter
-                                                    if (filter == "Project") {
-                                                        selectedProjectSectionId = null
-                                                    } else if (filter == "General") {
-                                                        notebook.sections.firstOrNull { it.repoPath.isBlank() }?.let { target ->
-                                                            sectionId = target.id
-                                                            target.pages.firstOrNull()?.let { pageId = it.id }
+                                                selected = selectedTab == repoName,
+                                                onClick = { selectedTab = repoName },
+                                                label = { Text(repoName) }
+                                            )
+                                        }
+
+                                        AssistChip(
+                                            onClick = {
+                                                dialogValue = ""
+                                                dialog = "new_project_repo"
+                                            },
+                                            label = { Text("+ New Repo") },
+                                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) }
+                                        )
+                                    } else {
+                                        FilterChip(
+                                            selected = selectedTab == "All notes",
+                                            onClick = { selectedTab = "All notes" },
+                                            label = { Text("All notes") }
+                                        )
+
+                                        availableTabs.forEach { tabName ->
+                                            val isCustom = customTabs.any { it.equals(tabName, true) }
+                                            var tabMenuExpanded by remember { mutableStateOf(false) }
+                                            Box {
+                                                FilterChip(
+                                                    selected = selectedTab == tabName,
+                                                    onClick = { selectedTab = tabName },
+                                                    label = {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Text(tabName)
+                                                            if (isCustom && !tabName.equals("General", true)) {
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Icon(
+                                                                    Icons.Default.MoreVert,
+                                                                    contentDescription = "Tab menu",
+                                                                    modifier = Modifier
+                                                                        .size(16.dp)
+                                                                        .clickable { tabMenuExpanded = true }
+                                                                )
+                                                            }
                                                         }
                                                     }
-                                                },
-                                                label = { Text(filter) }
-                                            )
+                                                )
+                                                if (isCustom && !tabName.equals("General", true)) {
+                                                    DropdownMenu(
+                                                        expanded = tabMenuExpanded,
+                                                        onDismissRequest = { tabMenuExpanded = false }
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("✏️ Rename tab") },
+                                                            onClick = {
+                                                                tabMenuExpanded = false
+                                                                dialogTargetTab = tabName
+                                                                dialogValue = tabName
+                                                                dialog = "rename_tab"
+                                                            }
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("🗑️ Delete tab", color = MaterialTheme.colorScheme.error) },
+                                                            onClick = {
+                                                                tabMenuExpanded = false
+                                                                dialogTargetTab = tabName
+                                                                dialog = "delete_tab"
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
+
+                                        AssistChip(
+                                            onClick = {
+                                                dialogValue = ""
+                                                dialog = "new_tab"
+                                            },
+                                            label = { Text("+ New Tab") },
+                                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) }
+                                        )
                                     }
                                 }
+
                                 if (dashboardCards.isEmpty()) {
                                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                         Text(
                                             when {
                                                 isVaultNotebook -> "No notes in Vault"
-                                                !isWorkNotebook && noteFilter == "Project" -> "No project notes yet"
+                                                selectedTab != "All notes" -> "No notes in '$selectedTab'"
                                                 else -> "No notes yet"
                                             },
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -666,13 +879,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         gridItems(dashboardCards, key = { it.second.id }) { item ->
-                                            val accent = if (isWorkNotebook) {
-                                                workNoteAccentColor(item.second.clientId.ifBlank { item.second.id })
-                                            } else {
-                                                projectAccentColor(item.first.repoPath)
-                                            }
-                                            val cardColor = if (isWorkNotebook) cardColorForAccent(accent) else projectCardColor(item.first.repoPath)
-                                            val chipColor = if (isWorkNotebook) chipColorForAccent(accent) else projectChipColor(item.first.repoPath)
+                                            val effectiveRepo = item.first.repoPath.ifBlank { item.first.title }
+                                            val accent = projectAccentColor(effectiveRepo)
+                                            val cardColor = projectCardColor(effectiveRepo)
+                                            val chipColor = projectChipColor(effectiveRepo)
                                             Card(
                                                 modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp).combinedClickable(
                                                     onClick = {
@@ -682,9 +892,8 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                         previewMode = true
                                                     },
                                                     onLongClick = {
-                                                        val rendered = renderMarkdownAsPlainText("", item.second.content)
-                                                        copyToClipboard(context, "Note", rendered)
-                                                        Toast.makeText(context, "Copied rendered note", Toast.LENGTH_SHORT).show()
+                                                        moveTargetNote = item.second
+                                                        dialog = "move_note"
                                                     }
                                                 ),
                                                 colors = CardDefaults.cardColors(containerColor = cardColor),
@@ -742,6 +951,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     }
                                 }
                             }
+
                             if (!noteOpen && search.isNotBlank()) {
                                 Text(matches.size.toString() + " matching notes", color = MaterialTheme.colorScheme.primary)
                                 LazyColumn(Modifier.weight(1f)) {
@@ -761,15 +971,15 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                             modifier = Modifier.combinedClickable(
                                                 onClick = { sectionId = m.second.id; pageId = m.third.id; noteOpen = true; previewMode = true },
                                                 onLongClick = {
-                                                    val rendered = renderMarkdownAsPlainText("", m.third.content)
-                                                    copyToClipboard(context, "Note", rendered)
-                                                    Toast.makeText(context, "Copied rendered note", Toast.LENGTH_SHORT).show()
+                                                    moveTargetNote = m.third
+                                                    dialog = "move_note"
                                                 }
                                             )
                                         )
                                     }
                                 }
                             }
+
                             if (noteOpen) {
                                 val noteAccent = if (isWorkNotebook) {
                                     workNoteAccentColor(page.clientId.ifBlank { page.id })
@@ -1228,8 +1438,8 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                             }
                             Divider()
                             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("xRepoNotes — personal and work notebooks with Markdown notes.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Version 1.0", style = MaterialTheme.typography.labelSmall)
+                            Text("xRepoNotes — personal, projects, and work notebooks with Markdown notes.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Version 1.1", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -1277,32 +1487,315 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             },
             confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Done") } }
         )
-        "link" -> AlertDialog(
+        "new_tab" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text("Insert link") },
+            title = { Text("New Tab") },
             text = {
-                Column {
-                    OutlinedTextField(
-                        linkText,
-                        { linkText = it },
-                        label = { Text("Link text") },
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
-                    )
-                    OutlinedTextField(
-                        linkUrl,
-                        { linkUrl = it },
-                        label = { Text("URL") }
-                    )
-                }
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("Tab Name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
             },
-            confirmButton = { TextButton(onClick = { savePage(body = pageContent + "\n[" + linkText.ifBlank { linkUrl } + "](" + linkUrl + ")"); linkText = ""; linkUrl = ""; dialog = "" }) { Text("Insert") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newName = dialogValue.trim()
+                    if (tabStore.addCustomTab(activeScope, newName)) {
+                        refreshTabs()
+                        selectedTab = newName
+                    } else {
+                        Toast.makeText(context, "Invalid or duplicate tab name", Toast.LENGTH_SHORT).show()
+                    }
+                    dialog = ""
+                }) { Text("Add") }
+            },
             dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
         )
-        "no_project" -> AlertDialog(
+        "rename_tab" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text("No project selected") },
-            text = { Text("Please select a project from the dropdown before creating a new project note.") },
-            confirmButton = { TextButton(onClick = { dialog = "" }) { Text("OK") } }
+            title = { Text("Rename Tab") },
+            text = {
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("New Name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newName = dialogValue.trim()
+                    val oldName = dialogTargetTab
+                    if (tabStore.renameCustomTab(activeScope, oldName, newName)) {
+                        refreshTabs()
+                        selectedTab = newName
+                    } else {
+                        Toast.makeText(context, "Invalid or duplicate tab name", Toast.LENGTH_SHORT).show()
+                    }
+                    dialog = ""
+                }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "delete_tab" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("Delete Tab?") },
+            text = { Text("Are you sure you want to delete tab '$dialogTargetTab'? Notes in this tab will be moved to 'General'.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val oldTab = dialogTargetTab
+                    tabStore.deleteCustomTab(activeScope, oldTab)
+                    refreshTabs()
+                    selectedTab = "All notes"
+                    dialog = ""
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "move_note" -> {
+            val targetNote = moveTargetNote ?: page
+            val isProjectsNotebook = notebook.title.equals("Projects Notebook", true)
+            val isWorkNotebook = notebook.title.equals("Work Notebook", true)
+            val isVaultNotebook = notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+
+            val activeSectionsOrTabs = when {
+                isProjectsNotebook -> availableRepos
+                isWorkNotebook -> listOf("Work")
+                isVaultNotebook -> listOf("Personal", "Projects", "Work")
+                else -> availableTabs
+            }
+
+            AlertDialog(
+                onDismissRequest = { dialog = "" },
+                title = { Text("Move note") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            if (isProjectsNotebook) "Move to repository in Projects Notebook:"
+                            else "Move to tab in ${notebook.title}:",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Divider()
+
+                        activeSectionsOrTabs.forEach { tabOrRepo ->
+                            TextButton(
+                                onClick = {
+                                    moveNoteToTarget(targetNote, notebook.title, tabOrRepo)
+                                    dialog = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(tabOrRepo, modifier = Modifier.fillMaxWidth()) }
+                        }
+
+                        if (isProjectsNotebook) {
+                            TextButton(
+                                onClick = {
+                                    dialogValue = ""
+                                    dialog = "new_repo_and_move"
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("＋ Create new repo & move…", modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
+                        } else if (!isWorkNotebook && !isVaultNotebook) {
+                            TextButton(
+                                onClick = {
+                                    dialogValue = ""
+                                    dialog = "new_tab_and_move"
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("＋ Create new tab & move…", modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Divider()
+                        Text("Move to another notebook:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+
+                        if (!notebook.title.equals("Personal Notebook", true)) {
+                            TextButton(
+                                onClick = {
+                                    moveNoteToTarget(targetNote, "Personal Notebook", "General")
+                                    dialog = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Personal Notebook", modifier = Modifier.fillMaxWidth()) }
+                        }
+                        if (!notebook.title.equals("Projects Notebook", true)) {
+                            TextButton(
+                                onClick = {
+                                    moveNoteToTarget(targetNote, "Projects Notebook", PROJECTS_NOTEBOOK_REPO_PATH)
+                                    dialog = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Projects Notebook", modifier = Modifier.fillMaxWidth()) }
+                        }
+                        if (!notebook.title.equals("Work Notebook", true)) {
+                            TextButton(
+                                onClick = {
+                                    moveNoteToTarget(targetNote, "Work Notebook", WORK_NOTEBOOK_REPO_PATH)
+                                    dialog = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Work Notebook", modifier = Modifier.fillMaxWidth()) }
+                        }
+                        if (!notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)) {
+                            TextButton(
+                                onClick = {
+                                    val vaultTarget = when {
+                                        notebook.title.equals("Work Notebook", true) -> VAULT_WORK_REPO_PATH
+                                        notebook.title.equals("Projects Notebook", true) -> VAULT_PROJECTS_REPO_PATH
+                                        else -> VAULT_PERSONAL_REPO_PATH
+                                    }
+                                    moveNoteToTarget(targetNote, VaultNotebookStore.VAULT_TITLE, vaultTarget)
+                                    dialog = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Vault 🔒", modifier = Modifier.fillMaxWidth()) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Close") } }
+            )
+        }
+        "new_tab_and_move" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("New Tab & Move") },
+            text = {
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("Tab Name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newName = dialogValue.trim()
+                    if (newName.isNotBlank()) {
+                        tabStore.addCustomTab(activeScope, newName)
+                        refreshTabs()
+                        selectedTab = newName
+                        val targetNote = moveTargetNote ?: page
+                        moveNoteToTarget(targetNote, notebook.title, newName)
+                    } else {
+                        Toast.makeText(context, "Tab name cannot be blank", Toast.LENGTH_SHORT).show()
+                    }
+                    dialog = ""
+                }) { Text("Create & Move") }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "new_repo_and_move" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("New Repo & Move") },
+            text = {
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("Repository Name / Path") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newRepo = dialogValue.trim()
+                    if (newRepo.isNotBlank()) {
+                        val targetNote = moveTargetNote ?: page
+                        moveNoteToTarget(targetNote, "Projects Notebook", newRepo)
+                    } else {
+                        Toast.makeText(context, "Repository name cannot be blank", Toast.LENGTH_SHORT).show()
+                    }
+                    dialog = ""
+                }) { Text("Create & Move") }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "new_project_repo" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("New Project Repository") },
+            text = {
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("Repository Name / Path") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newRepo = dialogValue.trim()
+                    if (newRepo.isNotBlank()) {
+                        selectedTab = newRepo
+                        dialog = ""
+                    } else {
+                        Toast.makeText(context, "Repository name cannot be blank", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "new_project_repo_note" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("New Repository & Note") },
+            text = {
+                OutlinedTextField(
+                    value = dialogValue,
+                    onValueChange = { dialogValue = it },
+                    label = { Text("Repository Name / Path") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val newRepo = dialogValue.trim()
+                    if (newRepo.isNotBlank()) {
+                        dialog = ""
+                        selectedTab = newRepo
+                        createNewNoteInActiveNotebook(newRepo)
+                    } else {
+                        Toast.makeText(context, "Repository name cannot be blank", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Create & Note") }
+            },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
+        )
+        "choose_repo_for_new_note" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("Select Repository for Note") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    availableRepos.forEach { repoName ->
+                        TextButton(
+                            onClick = {
+                                dialog = ""
+                                selectedTab = repoName
+                                createNewNoteInActiveNotebook(repoName)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(repoName, modifier = Modifier.fillMaxWidth()) }
+                    }
+                    TextButton(
+                        onClick = {
+                            dialogValue = ""
+                            dialog = "new_project_repo_note"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("＋ New Repo…", modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
         )
     }
 
@@ -1352,7 +1845,172 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             }
         )
     }
+}
 
+@Composable
+private fun NoteCardThumbnail(
+    imageId: String,
+    extraCount: Int = 0,
+    serverUrl: String,
+    apiKey: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var bitmap by remember(imageId, serverUrl, apiKey) { mutableStateOf<android.graphics.Bitmap?>(NoteImageStore.getCachedThumbnail(imageId)) }
+    var isLoading by remember(imageId, serverUrl, apiKey) { mutableStateOf(bitmap == null) }
+
+    LaunchedEffect(imageId, serverUrl, apiKey) {
+        if (bitmap == null) {
+            isLoading = true
+            bitmap = NoteImageStore.loadThumbnailBitmap(context, imageId, serverUrl, apiKey)
+            isLoading = false
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(130.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        val currentBitmap = bitmap
+        if (currentBitmap != null) {
+            Image(
+                bitmap = currentBitmap.asImageBitmap(),
+                contentDescription = "Thumbnail",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isLoading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.BrokenImage,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                )
+            }
+        }
+
+        if (extraCount > 0) {
+            Surface(
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = "+$extraCount",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteImageView(
+    imageId: String,
+    serverUrl: String,
+    apiKey: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var bitmap by remember(imageId, serverUrl, apiKey) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var isLoading by remember(imageId, serverUrl, apiKey) { mutableStateOf(true) }
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(imageId, serverUrl, apiKey) {
+        isLoading = true
+        bitmap = NoteImageStore.loadImageBitmap(context, imageId, serverUrl, apiKey)
+            ?: NoteImageStore.loadThumbnailBitmap(context, imageId, serverUrl, apiKey, maxDimension = 512)
+        isLoading = false
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(enabled = bitmap != null) { showFullDialog = true }
+    ) {
+        val currentBitmap = bitmap
+        if (currentBitmap != null) {
+            Image(
+                bitmap = currentBitmap.asImageBitmap(),
+                contentDescription = "Note Image",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(100.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.BrokenImage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Image unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (showFullDialog && bitmap != null) {
+        Dialog(onDismissRequest = { showFullDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+                        IconButton(onClick = { showFullDialog = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
+                    }
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = "Full Image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 450.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1431,6 +2089,8 @@ private fun inlineMarkdown(source: String): AnnotatedString {
     }
 }
 
+private val MaterialThemeColorCode = androidx.compose.ui.graphics.Color(0x33808080)
+
 private fun renderMarkdownCardPreview(markdown: String): AnnotatedString {
     val cleaned = NoteImageStore.replaceImageMarkdownWithPlaceholder(markdown)
     var inCodeBlock = false
@@ -1449,267 +2109,33 @@ private fun renderMarkdownCardPreview(markdown: String): AnnotatedString {
 
             if (inCodeBlock) {
                 withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = MaterialThemeColorCode)) {
-                    append(rawLine.trimEnd())
+                    append(rawLine)
                 }
-                continue
-            }
-
-            when {
-                trimmed.startsWith("# ") || trimmed.startsWith("## ") ||
-                    trimmed.startsWith("### ") || trimmed.startsWith("#### ") -> {
-                    val headingText = trimmed.replace(Regex("^#{1,6}\\s+"), "")
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(inlineMarkdown(headingText))
-                    }
-                }
-                trimmed.startsWith("- [ ] ") -> {
-                    append("☐ ")
-                    append(inlineMarkdown(trimmed.drop(6)))
-                }
-                trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") -> {
-                    append("☑ ")
-                    append(inlineMarkdown(trimmed.drop(6)))
-                }
-                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                    append("• ")
-                    append(inlineMarkdown(trimmed.drop(2)))
-                }
-                trimmed.startsWith("|") && trimmed.indexOf("|", startIndex = 1) >= 0 -> {
-                    if (!trimmed.contains("---")) {
-                        val cells = trimmed.trim('|').split("|").map { it.trim() }
-                        append(inlineMarkdown(cells.joinToString(" · ")))
-                    }
-                }
-                else -> append(inlineMarkdown(trimmed))
+            } else {
+                append(inlineMarkdown(rawLine))
             }
         }
     }
-}
-
-private val MaterialThemeColorCode = androidx.compose.ui.graphics.Color(0x33222222)
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-}
-
-private fun nextWorkNoteId(existingPages: List<NotePage>): String {
-    val recentHues = existingPages
-        .filter { it.title != "New page" || it.content.isNotBlank() }
-        .takeLast(6)
-        .map { workNoteHue(it.clientId.ifBlank { it.id }) }
-    if (recentHues.isEmpty()) return UUID.randomUUID().toString()
-
-    var bestId = UUID.randomUUID().toString()
-    var bestScore = -1.0
-    repeat(24) {
-        val candidate = UUID.randomUUID().toString()
-        val candidateHue = workNoteHue("work:$candidate")
-        val minDistance = recentHues.minOf { existingHue ->
-            val diff = abs(candidateHue - existingHue)
-            minOf(diff, 360.0 - diff)
-        }
-        if (minDistance > bestScore) {
-            bestScore = minDistance
-            bestId = candidate
-        }
-        if (minDistance >= 90.0) return candidate
-    }
-    return bestId
 }
 
 private fun renderMarkdownAsPlainText(title: String, markdown: String): String {
-    var inCodeBlock = false
-    val renderedLines = mutableListOf<String>()
-    markdown.lines().forEach { line ->
-        val trimmed = line.trim()
-        when {
-            trimmed.startsWith("```") -> inCodeBlock = !inCodeBlock
-            inCodeBlock -> renderedLines += line
-            line.startsWith("# ") -> renderedLines += stripInlineMarkdown(line.removePrefix("# "))
-            line.startsWith("## ") -> renderedLines += stripInlineMarkdown(line.removePrefix("## "))
-            line.startsWith("### ") -> renderedLines += stripInlineMarkdown(line.removePrefix("### "))
-            line.startsWith("#### ") -> renderedLines += stripInlineMarkdown(line.removePrefix("#### "))
-            line.startsWith("- [ ] ") -> renderedLines += "☐ " + stripInlineMarkdown(line.drop(6))
-            line.startsWith("- [x] ") || line.startsWith("- [X] ") -> renderedLines += "☑ " + stripInlineMarkdown(line.drop(6))
-            line.startsWith("- ") -> renderedLines += "• " + stripInlineMarkdown(line.drop(2))
-            line.startsWith("|") && line.indexOf("|", startIndex = 1) >= 0 -> {
-                if (!line.contains("---")) {
-                    val cells = trimmed.trim('|').split("|").map { stripInlineMarkdown(it.trim()) }
-                    renderedLines += cells.joinToString("   ")
-                }
-            }
-            else -> renderedLines += stripInlineMarkdown(line)
-        }
+    val bodyWithoutImages = NoteImageStore.stripInternalImageMarkdown(markdown)
+    val lines = bodyWithoutImages.lines().map { line ->
+        line.removePrefix("# ")
+            .removePrefix("## ")
+            .removePrefix("### ")
+            .removePrefix("- [ ] ")
+            .removePrefix("- [x] ")
+            .removePrefix("- [X] ")
+            .removePrefix("- ")
+            .removePrefix("* ")
     }
-    val renderedBody = renderedLines.joinToString("\n").trim()
-    val cleanTitle = title.trim()
-    return when {
-        cleanTitle.isNotBlank() && renderedBody.isNotBlank() -> "$cleanTitle\n\n$renderedBody"
-        cleanTitle.isNotBlank() -> cleanTitle
-        else -> renderedBody
-    }
+    val bodyText = lines.joinToString("\n").trim()
+    return if (title.isNotBlank()) "$title\n\n$bodyText" else bodyText
 }
 
-@Composable
-private fun NoteCardThumbnail(
-    imageId: String,
-    extraCount: Int,
-    serverUrl: String,
-    apiKey: String,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    var bitmap by remember(imageId, serverUrl, apiKey) {
-        mutableStateOf(NoteImageStore.getCachedThumbnail(imageId))
-    }
-    var loading by remember(imageId, serverUrl, apiKey) { mutableStateOf(bitmap == null) }
-
-    LaunchedEffect(imageId, serverUrl, apiKey) {
-        if (bitmap == null) {
-            loading = true
-            bitmap = NoteImageStore.loadThumbnailBitmap(context, imageId, serverUrl, apiKey, maxDimension = 256)
-            loading = false
-        }
-    }
-
-    Surface(
-        modifier = modifier.height(76.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            val loaded = bitmap
-            when {
-                loaded != null -> Image(
-                    bitmap = loaded.asImageBitmap(),
-                    contentDescription = "Note image preview",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                }
-                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "[Image]",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (extraCount > 0) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp),
-                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(4.dp)
-                ) {
-                    Text(
-                        text = "+$extraCount",
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = androidx.compose.ui.graphics.Color.White
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NoteImageView(
-    imageId: String,
-    serverUrl: String,
-    apiKey: String,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var bitmap by remember(imageId, serverUrl, apiKey) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var loading by remember(imageId, serverUrl, apiKey) { mutableStateOf(true) }
-    var downloading by remember(imageId) { mutableStateOf(false) }
-
-    LaunchedEffect(imageId, serverUrl, apiKey) {
-        loading = true
-        bitmap = NoteImageStore.loadImageBitmap(context, imageId, serverUrl, apiKey)
-        loading = false
-    }
-
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        val loaded = bitmap
-        when {
-            loaded != null -> Box(Modifier.fillMaxWidth()) {
-                Image(
-                    bitmap = loaded.asImageBitmap(),
-                    contentDescription = "Note image",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)
-                )
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
-                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.68f),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (!downloading) {
-                                downloading = true
-                                scope.launch {
-                                    val result = NoteImageStore.downloadOriginalImage(context, imageId, serverUrl, apiKey)
-                                    downloading = false
-                                    result.onSuccess { fileName ->
-                                        Toast.makeText(context, "Saved to Downloads: $fileName", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "Could not download image", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
-                        modifier = Modifier.size(36.dp),
-                        enabled = !downloading
-                    ) {
-                        if (downloading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = androidx.compose.ui.graphics.Color.White
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Download original image",
-                                tint = androidx.compose.ui.graphics.Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            loading -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-            }
-            else -> Text(
-                "[Image unavailable]",
-                Modifier.padding(12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-private fun stripInlineMarkdown(source: String): String {
-    val withImagePlaceholders = NoteImageStore.replaceImageMarkdownWithPlaceholder(source)
-    val withLinks = withImagePlaceholders.replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
-    return withLinks.replace(Regex("(\\*\\*(.+?)\\*\\*|\\*(.+?)\\*|`(.+?)`)")) { match ->
-        match.groups[2]?.value ?: match.groups[3]?.value ?: match.groups[4]?.value ?: match.value
-    }
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val clip = ClipData.newPlainText(label, text)
+    clipboard.setPrimaryClip(clip)
 }

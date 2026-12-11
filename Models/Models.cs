@@ -255,6 +255,7 @@ public sealed class RepoChoice
 public sealed class SidebarEntry : INotifyPropertyChanged
 {
     private int _count;
+    private bool _isDefaultTab;
     public string? Key { get; init; }          // null = all notes, "" = general, otherwise repo path
     public string Display { get; init; } = "";
     public bool IsRepo { get; init; }
@@ -262,6 +263,7 @@ public sealed class SidebarEntry : INotifyPropertyChanged
     public Brush Dot { get; init; } = Brushes.Gray;
     public string Tip => Missing ? "Folder not found under the repos directory" : Key ?? "";
     public int Count { get => _count; set { _count = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Count))); } }
+    public bool IsDefaultTab { get => _isDefaultTab; set { _isDefaultTab = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDefaultTab))); } }
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 

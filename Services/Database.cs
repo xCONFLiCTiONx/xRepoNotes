@@ -550,7 +550,11 @@ public sealed class Database
         }
     }
 
-    // ---- custom tabs ----
+    // ---- custom tabs & default tab ----
+
+    public string GetDefaultTab() => GetSetting("default_tab");
+
+    public void SetDefaultTab(string tabKey) => SetSetting("default_tab", tabKey ?? "");
 
     public List<string> GetCustomTabs()
     {

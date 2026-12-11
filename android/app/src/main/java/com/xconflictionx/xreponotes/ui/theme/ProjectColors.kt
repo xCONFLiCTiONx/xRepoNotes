@@ -9,9 +9,12 @@ import java.util.Locale
  * Uses the repository directory name, FNV-1a, and HSL(0.60, 0.64).
  */
 fun projectAccentColor(repoPath: String): Color {
-    if (repoPath.isBlank()) return Color(0xFF8A94A6)
+    val trimmed = repoPath.trim()
+    if (trimmed.isEmpty() || trimmed.equals("General", true) || trimmed.equals("Work Notebook", true) || trimmed.equals("Projects Notebook", true)) {
+        return Color(0xFF8A94A6)
+    }
 
-    val normalized = repoPath.replace('\\', '/').trimEnd('/')
+    val normalized = trimmed.replace('\\', '/').trimEnd('/')
     val name = normalized.substringAfterLast('/').substringAfterLast(':').lowercase(Locale.ROOT)
     return fromHsl(fnv1aHue(name), 0.60, 0.64)
 }

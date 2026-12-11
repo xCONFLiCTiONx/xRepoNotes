@@ -47,19 +47,17 @@ class NotebookStore(context: Context) {
             val notebooks = (0 until array.length()).map { array.getJSONObject(it).toNotebook() }
                 .map { notebook -> notebook.copy(sections = notebook.sections.map { section -> section.copy(title = projectLabel(section.title)) }) }
             val personal = notebooks.filterNot {
-                it.title.equals("Work Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+                it.title.equals("Work Notebook", true) || it.title.equals("Projects Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
             }
             val work = notebooks.filter { it.title.equals("Work Notebook", true) }
             val oldSections = personal.flatMap { it.sections }
-                .filterNot { isVaultRepoPath(it.repoPath) || isVaultRepoPath(it.title) }
+                .filterNot { isVaultRepoPath(it.repoPath) || isVaultRepoPath(it.title) || isWorkRepoPath(it.repoPath) || isProjectsRepoPath(it.repoPath) }
             val generalSections = oldSections.filter {
                 it.repoPath.isBlank() || it.title.equals("General", true)
             }
-            val projectSections = oldSections
-                .filterNot { it.repoPath.isBlank() || it.title.equals("General", true) }
-                .groupBy { it.repoPath.ifBlank { it.title }.trim().lowercase() }
-                .values
-                .map { group -> group.first().copy(pages = group.flatMap { it.pages }) }
+            val customPersonalSections = oldSections.filterNot {
+                it.repoPath.isBlank() || it.title.equals("General", true)
+            }
             val generalSection = if (generalSections.isNotEmpty()) {
                 generalSections.first().copy(
                     id = "general",
@@ -73,7 +71,7 @@ class NotebookStore(context: Context) {
             val personalNotebook = Notebook(
                 id = personal.firstOrNull()?.id ?: UUID.randomUUID().toString(),
                 title = "Personal Notebook",
-                sections = listOf(generalSection) + projectSections
+                sections = listOf(generalSection) + customPersonalSections
             )
             listOf(personalNotebook) + work
         } catch (_: Exception) {

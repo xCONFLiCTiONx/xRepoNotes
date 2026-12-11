@@ -566,19 +566,21 @@ public partial class MainWindow : Window
         _suspendSelection = true;
         bool detachRepoCombo = _open != null;
         if (detachRepoCombo) RepoCombo.DataContext = null;
+        string defaultProj = _projectsDb.GetDefaultTab();
         try
         {
             _entries.Clear();
             _choices.Clear();
 
-            _entries.Add(new SidebarEntry { Key = null, Display = "All notes", Dot = RepoColors.For("").accent });
-            _entries.Add(new SidebarEntry { Key = "", Display = "General", Dot = RepoColors.For("").accent });
+            _entries.Add(new SidebarEntry { Key = null, Display = "All notes", Dot = RepoColors.For("").accent, IsDefaultTab = string.Equals(defaultProj, "__all__", StringComparison.OrdinalIgnoreCase) });
+            _entries.Add(new SidebarEntry { Key = "", Display = "General", Dot = RepoColors.For("").accent, IsDefaultTab = defaultProj == "" });
             _choices.Add(new RepoChoice { Path = "", Name = "General (no project)" });
 
             foreach (var r in _repos)
             {
                 var name = Path.GetFileName(r);
-                _entries.Add(new SidebarEntry { Key = r, Display = name, IsRepo = true, Dot = RepoColors.For(r).accent });
+                bool isDef = string.Equals(defaultProj, r, StringComparison.OrdinalIgnoreCase) || string.Equals(defaultProj, name, StringComparison.OrdinalIgnoreCase);
+                _entries.Add(new SidebarEntry { Key = r, Display = name, IsRepo = true, Dot = RepoColors.For(r).accent, IsDefaultTab = isDef });
                 _choices.Add(new RepoChoice { Path = r, Name = name });
             }
 
@@ -586,7 +588,8 @@ public partial class MainWindow : Window
             foreach (var o in _projectsNotes.Select(n => n.RepoPath).Where(p => p.Length > 0 && !known.Contains(p) && !Database.IsSpecialScopeRepoPath(p)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var name = Path.GetFileName(o.TrimEnd('\\', '/'));
-                _entries.Add(new SidebarEntry { Key = o, Display = name, IsRepo = true, Missing = true, Dot = RepoColors.For(o).accent });
+                bool isDef = string.Equals(defaultProj, o, StringComparison.OrdinalIgnoreCase) || string.Equals(defaultProj, name, StringComparison.OrdinalIgnoreCase);
+                _entries.Add(new SidebarEntry { Key = o, Display = name, IsRepo = true, Missing = true, Dot = RepoColors.For(o).accent, IsDefaultTab = isDef });
                 _choices.Add(new RepoChoice { Path = o, Name = name + " (not found)" });
             }
 
@@ -597,7 +600,27 @@ public partial class MainWindow : Window
             if (detachRepoCombo) RepoCombo.ClearValue(DataContextProperty);
             _suspendSelection = false;
         }
-        RepoList.SelectedItem = _entries.FirstOrDefault(e => string.Equals(e.Key, prev, StringComparison.OrdinalIgnoreCase)) ?? _entries[0];
+
+        string? keyToMatch = prev ?? (string.Equals(defaultProj, "__all__", StringComparison.OrdinalIgnoreCase) ? null : defaultProj);
+        SidebarEntry? targetToSelect = null;
+        if (keyToMatch == null)
+        {
+            targetToSelect = _entries.FirstOrDefault(e => e.Key == null);
+        }
+        else
+        {
+            targetToSelect = _entries.FirstOrDefault(e =>
+                string.Equals(e.Key, keyToMatch, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.Display, keyToMatch, StringComparison.OrdinalIgnoreCase) ||
+                (e.Key != null && string.Equals(Path.GetFileName(e.Key.TrimEnd('\\', '/')), keyToMatch, StringComparison.OrdinalIgnoreCase))
+            );
+        }
+
+        RepoList.SelectedItem = targetToSelect ?? _entries.FirstOrDefault(e => e.IsDefaultTab) ?? _entries[0];
+        if (RepoList.SelectedItem is SidebarEntry selEntry)
+        {
+            _selKey = selEntry.Key;
+        }
         RefreshView();
     }
 
@@ -613,25 +636,26 @@ public partial class MainWindow : Window
     {
         var prev = _selTabKey;
         _suspendSelection = true;
+        var activeDb = ActiveDatabase;
+        var activeNotes = ActiveNotes;
+        string defaultTabKey = activeDb.GetDefaultTab();
         try
         {
             _tabEntries.Clear();
-            var activeDb = ActiveDatabase;
-            var activeNotes = ActiveNotes;
 
-            _tabEntries.Add(new SidebarEntry { Key = null, Display = "All notes", Dot = RepoColors.For("").accent });
-            _tabEntries.Add(new SidebarEntry { Key = "", Display = "General", Dot = RepoColors.For("").accent });
+            _tabEntries.Add(new SidebarEntry { Key = null, Display = "All notes", Dot = RepoColors.For("").accent, IsDefaultTab = string.Equals(defaultTabKey, "__all__", StringComparison.OrdinalIgnoreCase) });
+            _tabEntries.Add(new SidebarEntry { Key = "", Display = "General", Dot = RepoColors.For("").accent, IsDefaultTab = defaultTabKey == "" });
 
             var customTabs = activeDb.GetCustomTabs();
             foreach (var tab in customTabs)
             {
-                _tabEntries.Add(new SidebarEntry { Key = tab, Display = tab, Dot = RepoColors.For(tab).accent });
+                _tabEntries.Add(new SidebarEntry { Key = tab, Display = tab, Dot = RepoColors.For(tab).accent, IsDefaultTab = string.Equals(defaultTabKey, tab, StringComparison.OrdinalIgnoreCase) });
             }
 
             var known = new HashSet<string>(customTabs, StringComparer.OrdinalIgnoreCase);
             foreach (var repo in activeNotes.Select(n => n.RepoPath).Where(p => !string.IsNullOrEmpty(p) && !known.Contains(p) && !Database.IsSpecialScopeRepoPath(p)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                _tabEntries.Add(new SidebarEntry { Key = repo, Display = repo, Dot = RepoColors.For(repo).accent });
+                _tabEntries.Add(new SidebarEntry { Key = repo, Display = repo, Dot = RepoColors.For(repo).accent, IsDefaultTab = string.Equals(defaultTabKey, repo, StringComparison.OrdinalIgnoreCase) });
             }
 
             RecountTabs();
@@ -641,7 +665,25 @@ public partial class MainWindow : Window
             _suspendSelection = false;
         }
 
-        TabList.SelectedItem = _tabEntries.FirstOrDefault(e => string.Equals(e.Key, prev, StringComparison.OrdinalIgnoreCase)) ?? _tabEntries[0];
+        string? tabKeyToMatch = prev ?? (string.Equals(defaultTabKey, "__all__", StringComparison.OrdinalIgnoreCase) ? null : defaultTabKey);
+        SidebarEntry? targetTabToSelect = null;
+        if (tabKeyToMatch == null)
+        {
+            targetTabToSelect = _tabEntries.FirstOrDefault(e => e.Key == null);
+        }
+        else
+        {
+            targetTabToSelect = _tabEntries.FirstOrDefault(e =>
+                string.Equals(e.Key, tabKeyToMatch, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(e.Display, tabKeyToMatch, StringComparison.OrdinalIgnoreCase)
+            );
+        }
+
+        TabList.SelectedItem = targetTabToSelect ?? _tabEntries.FirstOrDefault(e => e.IsDefaultTab) ?? _tabEntries[0];
+        if (TabList.SelectedItem is SidebarEntry selTab)
+        {
+            _selTabKey = selTab.Key;
+        }
         RefreshView();
     }
 
@@ -744,6 +786,95 @@ public partial class MainWindow : Window
         RebuildTabEntries();
     }
 
+    private void SetDefaultTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (TabList.SelectedItem is not SidebarEntry entry) return;
+        var activeDb = ActiveDatabase;
+        string currentDefault = activeDb.GetDefaultTab();
+        string targetSetting = entry.Key switch
+        {
+            null => "__all__",
+            "" => "",
+            _ => entry.Display
+        };
+
+        if (string.Equals(currentDefault, targetSetting, StringComparison.OrdinalIgnoreCase))
+        {
+            activeDb.SetDefaultTab("");
+            DarkDialog.Show(this, "Default Tab Cleared", $"Cleared default tab for {(_activeScope == NoteScope.Work ? "Work" : "Personal")} Notebook.");
+        }
+        else
+        {
+            activeDb.SetDefaultTab(targetSetting);
+            DarkDialog.Show(this, "Default Tab Set", $"'{entry.Display}' is now the default tab when opening {(_activeScope == NoteScope.Work ? "Work" : "Personal")} Notebook.");
+        }
+        _selTabKey = targetSetting == "__all__" ? null : targetSetting;
+        RebuildTabEntries();
+    }
+
+    private void TabList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (TabList.SelectedItem is SidebarEntry entry)
+        {
+            string currentDefault = ActiveDatabase.GetDefaultTab();
+            string targetSetting = entry.Key switch
+            {
+                null => "__all__",
+                "" => "",
+                _ => entry.Display
+            };
+            bool isCurrentDefault = string.Equals(currentDefault, targetSetting, StringComparison.OrdinalIgnoreCase);
+            if (SetDefaultTabMenuItem != null)
+            {
+                SetDefaultTabMenuItem.Header = isCurrentDefault ? "❌ Clear default tab" : "📌 Set as default tab";
+            }
+        }
+    }
+
+    private void SetDefaultRepo_Click(object sender, RoutedEventArgs e)
+    {
+        if (RepoList.SelectedItem is not SidebarEntry entry) return;
+        string currentDefault = _projectsDb.GetDefaultTab();
+        string targetSetting = entry.Key switch
+        {
+            null => "__all__",
+            "" => "",
+            _ => entry.Display
+        };
+
+        if (string.Equals(currentDefault, targetSetting, StringComparison.OrdinalIgnoreCase))
+        {
+            _projectsDb.SetDefaultTab("");
+            DarkDialog.Show(this, "Default Project Cleared", "Cleared default project selection for Projects Notebook.");
+        }
+        else
+        {
+            _projectsDb.SetDefaultTab(targetSetting);
+            DarkDialog.Show(this, "Default Project Set", $"'{entry.Display}' is now the default selection when opening Projects Notebook.");
+        }
+        _selKey = targetSetting == "__all__" ? null : (entry.Key ?? targetSetting);
+        RebuildEntries();
+    }
+
+    private void RepoList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (RepoList.SelectedItem is SidebarEntry entry)
+        {
+            string currentDefault = _projectsDb.GetDefaultTab();
+            string targetSetting = entry.Key switch
+            {
+                null => "__all__",
+                "" => "",
+                _ => entry.Display
+            };
+            bool isCurrentDefault = string.Equals(currentDefault, targetSetting, StringComparison.OrdinalIgnoreCase);
+            if (SetDefaultRepoMenuItem != null)
+            {
+                SetDefaultRepoMenuItem.Header = isCurrentDefault ? "❌ Clear default project" : "📌 Set as default project";
+            }
+        }
+    }
+
     // ---------- sidebar selection ----------
     private void RepoList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -825,12 +956,22 @@ public partial class MainWindow : Window
         var n = (NoteVM)o;
         var q = SearchBox.Text.Trim();
 
-        if (_activeScope == NoteScope.Projects && !string.IsNullOrEmpty(_selKey))
+        if ((_activeScope == NoteScope.Projects || _activeScope == NoteScope.VaultProjects) && !string.IsNullOrEmpty(_selKey))
         {
-            if (!string.Equals(n.RepoPath, _selKey, StringComparison.OrdinalIgnoreCase))
-                return false;
+            if (_selKey == "")
+            {
+                bool isGeneral = string.IsNullOrEmpty(n.RepoPath) || Database.IsSpecialScopeRepoPath(n.RepoPath) || string.Equals(n.RepoPath, "General", StringComparison.OrdinalIgnoreCase);
+                if (!isGeneral) return false;
+            }
+            else
+            {
+                bool isMatch = string.Equals(n.RepoPath, _selKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n.RepoLabel, _selKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFileName(n.RepoPath.TrimEnd('\\', '/')), _selKey, StringComparison.OrdinalIgnoreCase);
+                if (!isMatch) return false;
+            }
         }
-        else if ((_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work) && _selTabKey != null)
+        else if ((_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work || _activeScope == NoteScope.VaultPersonal || _activeScope == NoteScope.VaultWork) && _selTabKey != null)
         {
             if (_selTabKey == "")
             {
@@ -839,8 +980,10 @@ public partial class MainWindow : Window
             }
             else
             {
-                if (!string.Equals(n.RepoPath, _selTabKey, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                bool isMatch = string.Equals(n.RepoPath, _selTabKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n.RepoLabel, _selTabKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFileName(n.RepoPath.TrimEnd('\\', '/')), _selTabKey, StringComparison.OrdinalIgnoreCase);
+                if (!isMatch) return false;
             }
         }
 
@@ -939,11 +1082,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Personal);
+    private void PersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Personal, forceResetTab: true);
 
-    private void ProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Projects);
+    private void ProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Projects, forceResetTab: true);
 
-    private void WorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Work);
+    private void WorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Work, forceResetTab: true);
 
     private void VaultMode_Click(object sender, RoutedEventArgs e)
     {
@@ -955,18 +1098,18 @@ public partial class MainWindow : Window
             NoteScope.Projects => NoteScope.VaultProjects,
             _ => NoteScope.VaultPersonal
         };
-        SwitchScope(vaultTarget);
+        SwitchScope(vaultTarget, forceResetTab: true);
     }
 
-    private void VaultPersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultPersonal);
+    private void VaultPersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultPersonal, forceResetTab: true);
 
-    private void VaultProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultProjects);
+    private void VaultProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultProjects, forceResetTab: true);
 
-    private void VaultWorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultWork);
+    private void VaultWorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultWork, forceResetTab: true);
 
-    private void SwitchScope(NoteScope targetScope)
+    private void SwitchScope(NoteScope targetScope, bool forceResetTab = false)
     {
-        if (_activeScope == targetScope) return;
+        if (_activeScope == targetScope && !forceResetTab) return;
         if (_open != null) CloseEditor();
         FlushSaves();
         if (_dirty.Count > 0)
@@ -981,8 +1124,25 @@ public partial class MainWindow : Window
         if (!_isVaultMode) _lastNonVaultScope = targetScope;
 
         SearchBox.Clear();
-        _selKey = null;
-        _selTabKey = (targetScope is NoteScope.Personal or NoteScope.Work) ? "" : null;
+        var activeDb = DatabaseForScope(targetScope);
+        string configuredDefault = activeDb.GetDefaultTab();
+
+        if (targetScope is NoteScope.Projects or NoteScope.VaultProjects)
+        {
+            _selKey = string.Equals(configuredDefault, "__all__", StringComparison.OrdinalIgnoreCase) ? null : configuredDefault;
+            _selTabKey = null;
+        }
+        else if (targetScope is NoteScope.Personal or NoteScope.Work or NoteScope.VaultPersonal or NoteScope.VaultWork)
+        {
+            _selKey = null;
+            _selTabKey = string.Equals(configuredDefault, "__all__", StringComparison.OrdinalIgnoreCase) ? null : configuredDefault;
+        }
+        else
+        {
+            _selKey = null;
+            _selTabKey = null;
+        }
+
         ApplyActiveScopeUi();
 
         RefreshView();

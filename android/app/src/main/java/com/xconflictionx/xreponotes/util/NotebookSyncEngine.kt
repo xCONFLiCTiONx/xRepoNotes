@@ -5,14 +5,21 @@ import com.xconflictionx.xreponotes.data.NotePage
 import com.xconflictionx.xreponotes.data.NoteSection
 import com.xconflictionx.xreponotes.data.Notebook
 import com.xconflictionx.xreponotes.data.NotebookStore
+import com.xconflictionx.xreponotes.data.ProjectsNotebookStore
 import com.xconflictionx.xreponotes.data.VaultNotebookStore
 import com.xconflictionx.xreponotes.data.WorkNotebookStore
 import com.xconflictionx.xreponotes.data.NotesDatabaseHelper
+import com.xconflictionx.xreponotes.data.PROJECTS_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.RepoNote
 import com.xconflictionx.xreponotes.data.VAULT_PERSONAL_REPO_PATH
+import com.xconflictionx.xreponotes.data.VAULT_PROJECTS_REPO_PATH
 import com.xconflictionx.xreponotes.data.VAULT_WORK_REPO_PATH
 import com.xconflictionx.xreponotes.data.WORK_NOTEBOOK_REPO_PATH
+import com.xconflictionx.xreponotes.data.isPersonalRepoPath
+import com.xconflictionx.xreponotes.data.isProjectsRepoPath
+import com.xconflictionx.xreponotes.data.isSpecialScopeRepoPath
 import com.xconflictionx.xreponotes.data.isVaultPersonalRepoPath
+import com.xconflictionx.xreponotes.data.isVaultProjectsRepoPath
 import com.xconflictionx.xreponotes.data.isVaultRepoPath
 import com.xconflictionx.xreponotes.data.isVaultWorkRepoPath
 import com.xconflictionx.xreponotes.data.isWorkRepoPath
@@ -24,7 +31,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
- * Keeps the Android Personal Notebook and Work Notebook synced over the shared xRepoNotes records.
+ * Keeps the Android Personal Notebook, Projects Notebook, Work Notebook, and Vault synced over the shared xRepoNotes records.
  */
 object NotebookSyncEngine {
     private val syncMutex = Mutex()
@@ -78,6 +85,12 @@ object NotebookSyncEngine {
             } finally {
                 workStore.close()
             }
+            val projectsStore = ProjectsNotebookStore(context)
+            val projectsNotebook = try {
+                projectsStore.load()
+            } finally {
+                projectsStore.close()
+            }
             val vaultStore = VaultNotebookStore(context)
             val vaultNotebook = try {
                 vaultStore.load()
@@ -85,10 +98,10 @@ object NotebookSyncEngine {
                 vaultStore.close()
             }
             val personalNotebooks = savedNotebooks.filterNot {
-                it.title.equals("Work Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
+                it.title.equals("Work Notebook", true) || it.title.equals("Projects Notebook", true) || it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
             }
             val personal = personalNotebooks.firstOrNull() ?: Notebook(title = "Personal Notebook")
-            val beforeFingerprint = notebooksFingerprint(listOf(personal, workNotebook, vaultNotebook))
+            val beforeFingerprint = notebooksFingerprint(listOf(personal, projectsNotebook, workNotebook, vaultNotebook))
             val database = NotesDatabaseHelper(context)
             val catalog = try {
                 NotesSyncEngine.getRepositories(serverUrl, apiKey, context)
@@ -100,7 +113,7 @@ object NotebookSyncEngine {
 
             // Convert legacy sections to real server project paths when a catalog is available.
             val normalizedSections = personalNotebooks.flatMap { it.sections }
-                .filterNot { isWorkRepoPath(it.repoPath) || isVaultRepoPath(it.repoPath) || isVaultRepoPath(it.title) }
+                .filterNot { isWorkRepoPath(it.repoPath) || isProjectsRepoPath(it.repoPath) || isVaultRepoPath(it.repoPath) || isVaultRepoPath(it.title) }
                 .map { section ->
                 val isGeneral = section.repoPath.isBlank() && section.title.equals("General", true)
                 if (isGeneral) {
@@ -161,6 +174,39 @@ object NotebookSyncEngine {
                 }
             }
 
+            // Stage Projects Notebook pages into database
+            for (section in projectsNotebook.sections) {
+                for (page in section.pages) {
+                    if (page.title == "New note" && page.content.isBlank() &&
+                        page.localDbId == 0L && page.pcId == 0L) continue
+
+                    val existing = activeExisting.firstOrNull {
+                        page.clientId.isNotBlank() && it.clientId == page.clientId
+                    } ?: activeExisting.firstOrNull {
+                        page.pcId > 0L && it.pcId == page.pcId
+                    } ?: activeExisting.firstOrNull {
+                        page.localDbId > 0L && it.id == page.localDbId
+                    }
+
+                    val now = RepoNote.getCurrentIsoUtcString()
+                    val targetPath = if (section.repoPath.isNotBlank()) section.repoPath else PROJECTS_NOTEBOOK_REPO_PATH
+                    val record = RepoNote(
+                        id = existing?.id ?: page.localDbId,
+                        pcId = page.pcId.takeIf { it > 0L } ?: existing?.pcId ?: 0L,
+                        clientId = page.clientId.ifBlank { existing?.clientId ?: "projects:" + page.id },
+                        repoPath = targetPath,
+                        title = page.title,
+                        body = page.content,
+                        createdUtc = existing?.createdUtc ?: now,
+                        updatedUtc = if (page.isDirty) now else existing?.updatedUtc ?: now,
+                        lastSyncedBody = page.lastSyncedContent.ifEmpty { existing?.lastSyncedBody ?: "" },
+                        isDirty = page.isDirty || existing?.isDirty == true
+                    )
+                    if (existing != null) database.updateNote(record.copy(id = existing.id))
+                    else database.insertNote(record)
+                }
+            }
+
             // Stage Work Notebook pages into database under "Work Notebook" repo path
             for (section in workNotebook.sections) {
                 for (page in section.pages) {
@@ -180,7 +226,7 @@ object NotebookSyncEngine {
                         id = existing?.id ?: page.localDbId,
                         pcId = page.pcId.takeIf { it > 0L } ?: existing?.pcId ?: 0L,
                         clientId = page.clientId.ifBlank { existing?.clientId ?: "work:" + page.id },
-                        repoPath = "Work Notebook",
+                        repoPath = WORK_NOTEBOOK_REPO_PATH,
                         title = page.title,
                         body = page.content,
                         createdUtc = existing?.createdUtc ?: now,
@@ -193,11 +239,13 @@ object NotebookSyncEngine {
                 }
             }
 
-            // Stage Vault pages into database under "Vault - Personal" / "Vault - Work" repo paths
+            // Stage Vault pages into database under "Vault - Personal" / "Vault - Projects" / "Vault - Work" repo paths
             for (section in vaultNotebook.sections) {
-                val targetRepoPath = if (
-                    section.id == VaultNotebookStore.SECTION_WORK_ID || isVaultWorkRepoPath(section.repoPath)
-                ) VAULT_WORK_REPO_PATH else VAULT_PERSONAL_REPO_PATH
+                val targetRepoPath = when {
+                    section.id == VaultNotebookStore.SECTION_WORK_ID || isVaultWorkRepoPath(section.repoPath) -> VAULT_WORK_REPO_PATH
+                    section.id == VaultNotebookStore.SECTION_PROJECTS_ID || isVaultProjectsRepoPath(section.repoPath) -> VAULT_PROJECTS_REPO_PATH
+                    else -> VAULT_PERSONAL_REPO_PATH
+                }
                 for (page in section.pages) {
                     val isBlankPlaceholder = (page.title.isBlank() ||
                         page.title.equals("New page", ignoreCase = true) ||
@@ -250,6 +298,12 @@ object NotebookSyncEngine {
                         database.updateNote(updated)
                         updated
                     } else record
+                } else if (isVaultProjectsRepoPath(record.repoPath)) {
+                    if (record.repoPath != VAULT_PROJECTS_REPO_PATH) {
+                        val updated = record.copy(repoPath = VAULT_PROJECTS_REPO_PATH, isDirty = true)
+                        database.updateNote(updated)
+                        updated
+                    } else record
                 } else if (isVaultWorkRepoPath(record.repoPath)) {
                     if (record.repoPath != VAULT_WORK_REPO_PATH) {
                         val updated = record.copy(repoPath = VAULT_WORK_REPO_PATH, isDirty = true)
@@ -264,7 +318,7 @@ object NotebookSyncEngine {
                         ?: catalogByName[oldSectionName.trim().lowercase()]
                         ?: catalogByName[projectLabel(record.repoPath).trim().lowercase()]
                     val canonicalPath = project?.path.orEmpty()
-                    if (record.repoPath != canonicalPath) {
+                    if (record.repoPath != canonicalPath && canonicalPath.isNotBlank()) {
                         val updated = record.copy(repoPath = canonicalPath, isDirty = true)
                         database.updateNote(updated)
                         updated
@@ -273,39 +327,74 @@ object NotebookSyncEngine {
             }
 
             // Build Personal Notebook
-            val generalNotes = canonicalRecords.filter { it.repoPath.isBlank() }
-            val sections = mutableListOf<NoteSection>()
-            sections += NoteSection(
+            val personalNotes = canonicalRecords.filter { it.repoPath.isBlank() || isPersonalRepoPath(it.repoPath) }
+            val generalNotes = personalNotes.filter { it.repoPath.isBlank() || it.repoPath.equals("General", true) }
+            val customPersonalNotes = personalNotes.filterNot { it.repoPath.isBlank() || it.repoPath.equals("General", true) }
+
+            val personalSections = mutableListOf<NoteSection>()
+            personalSections += NoteSection(
                 id = "general",
                 title = "General",
                 repoPath = "",
                 pages = generalNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
             )
-            val effectiveCatalog = if (catalog.isNotEmpty()) {
-                catalog
-            } else {
-                val discoveredPaths = (canonicalRecords.map { it.repoPath } +
-                    normalizedPersonal.sections.map { it.repoPath })
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() && !isWorkRepoPath(it) && !isVaultRepoPath(it) }
-                    .distinctBy { it.lowercase() }
-                discoveredPaths.map { path ->
-                    NotesSyncEngine.ServerRepository(path = path, name = projectLabel(path))
+
+            // Group personal notes by their tab name (repoPath)
+            val customTabGroups = customPersonalNotes.groupBy { projectLabel(it.repoPath) }
+            for ((tabName, notes) in customTabGroups) {
+                if (tabName.isNotBlank() && !tabName.equals("General", true) && !isSpecialScopeRepoPath(tabName)) {
+                    val repoPath = notes.firstOrNull()?.repoPath?.ifBlank { tabName } ?: tabName
+                    personalSections += NoteSection(
+                        id = "personal-tab-" + UUID.nameUUIDFromBytes(tabName.toByteArray(Charsets.UTF_8)).toString(),
+                        title = tabName,
+                        repoPath = repoPath,
+                        pages = notes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
+                    )
                 }
             }
-            for (project in effectiveCatalog) {
-                val projectNotes = canonicalRecords.filter { it.repoPath.equals(project.path, true) }
-                sections += NoteSection(
-                    id = "project-" + UUID.nameUUIDFromBytes(project.path.toByteArray(Charsets.UTF_8)).toString(),
-                    title = project.name,
-                    repoPath = project.path,
-                    pages = projectNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
-                )
+
+            // Preserve empty custom Personal tabs created by user if not already added
+            val existingTabTitles = personalSections.map { it.title.lowercase() }.toSet()
+            for (sec in normalizedPersonal.sections) {
+                if (sec.id != "general" && !sec.title.equals("General", true) && isPersonalRepoPath(sec.repoPath) && !isSpecialScopeRepoPath(sec.title)) {
+                    if (!existingTabTitles.contains(sec.title.lowercase())) {
+                        personalSections += sec
+                    }
+                }
             }
 
             val rebuiltPersonal = normalizedPersonal.copy(
                 title = "Personal Notebook",
-                sections = sections
+                sections = personalSections
+            )
+
+            // Build Projects Notebook from synced records with projects repoPath
+            val projectsNotes = canonicalRecords.filter { isProjectsRepoPath(it.repoPath) }
+            val projectGroups = projectsNotes.groupBy { projectLabel(it.repoPath) }
+            val projectSections = if (projectGroups.isNotEmpty()) {
+                projectGroups.map { (label, notes) ->
+                    val repoPath = notes.firstOrNull()?.repoPath?.ifBlank { label } ?: label
+                    NoteSection(
+                        id = "project-" + UUID.nameUUIDFromBytes(repoPath.toByteArray(Charsets.UTF_8)).toString(),
+                        title = label,
+                        repoPath = repoPath,
+                        pages = notes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
+                    )
+                }
+            } else {
+                listOf(
+                    NoteSection(
+                        id = projectsNotebook.sections.firstOrNull()?.id ?: "projects-general",
+                        title = "Projects Notebook",
+                        repoPath = PROJECTS_NOTEBOOK_REPO_PATH,
+                        pages = listOf(NotePage())
+                    )
+                )
+            }
+
+            val rebuiltProjects = projectsNotebook.copy(
+                title = "Projects Notebook",
+                sections = projectSections
             )
 
             // Build Work Notebook from synced records with repoPath == "Work Notebook"
@@ -322,8 +411,9 @@ object NotebookSyncEngine {
                 )
             )
 
-            // Build Vault Notebook from synced records with repoPath == "Vault - Personal" / "Vault - Work"
+            // Build Vault Notebook from synced records with repoPath == Vault Personal/Projects/Work
             val vaultPersonalNotes = canonicalRecords.filter { isVaultPersonalRepoPath(it.repoPath) }
+            val vaultProjectsNotes = canonicalRecords.filter { isVaultProjectsRepoPath(it.repoPath) }
             val vaultWorkNotes = canonicalRecords.filter { isVaultWorkRepoPath(it.repoPath) }
             val rebuiltVault = vaultNotebook.copy(
                 title = VaultNotebookStore.VAULT_TITLE,
@@ -333,6 +423,12 @@ object NotebookSyncEngine {
                         title = "Personal",
                         repoPath = VAULT_PERSONAL_REPO_PATH,
                         pages = vaultPersonalNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
+                    ),
+                    NoteSection(
+                        id = VaultNotebookStore.SECTION_PROJECTS_ID,
+                        title = "Projects",
+                        repoPath = VAULT_PROJECTS_REPO_PATH,
+                        pages = vaultProjectsNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
                     ),
                     NoteSection(
                         id = VaultNotebookStore.SECTION_WORK_ID,
@@ -345,10 +441,11 @@ object NotebookSyncEngine {
 
             if (!force && isEditingNote) return@withContext SyncResult.Deferred
 
-            val afterFingerprint = notebooksFingerprint(listOf(rebuiltPersonal, rebuiltWork, rebuiltVault))
+            val afterFingerprint = notebooksFingerprint(listOf(rebuiltPersonal, rebuiltProjects, rebuiltWork, rebuiltVault))
             val hasChanges = afterFingerprint != beforeFingerprint
             if (hasChanges) {
                 store.save(listOf(rebuiltPersonal))
+                projectsStore.save(rebuiltProjects)
                 workStore.save(rebuiltWork)
                 vaultStore.save(rebuiltVault)
             }

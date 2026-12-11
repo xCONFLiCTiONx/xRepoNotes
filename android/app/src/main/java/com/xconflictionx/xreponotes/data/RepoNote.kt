@@ -6,9 +6,30 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
+const val PERSONAL_NOTEBOOK_REPO_PATH = ""
+const val PROJECTS_NOTEBOOK_REPO_PATH = "Projects Notebook"
 const val WORK_NOTEBOOK_REPO_PATH = "Work Notebook"
 const val VAULT_PERSONAL_REPO_PATH = "Vault - Personal"
+const val VAULT_PROJECTS_REPO_PATH = "Vault - Projects"
 const val VAULT_WORK_REPO_PATH = "Vault - Work"
+
+const val VAULT_PERSONAL_PREFIX = "$VAULT_PERSONAL_REPO_PATH::"
+const val VAULT_PROJECTS_PREFIX = "$VAULT_PROJECTS_REPO_PATH::"
+const val VAULT_WORK_PREFIX = "$VAULT_WORK_REPO_PATH::"
+
+fun isPersonalRepoPath(rawPath: String): Boolean {
+    val trimmed = rawPath.trim()
+    return trimmed.isEmpty() ||
+        trimmed.equals(PERSONAL_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        trimmed.equals("General", ignoreCase = true) ||
+        (!isSpecialScopeRepoPath(trimmed) && !trimmed.contains('\\') && !trimmed.contains('/'))
+}
+
+fun isProjectsRepoPath(rawPath: String): Boolean {
+    val trimmed = rawPath.trim()
+    return trimmed.equals(PROJECTS_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        (trimmed.isNotEmpty() && !isSpecialScopeRepoPath(trimmed) && (trimmed.contains('\\') || trimmed.contains('/')))
+}
 
 fun isWorkRepoPath(rawPath: String): Boolean {
     val trimmed = rawPath.trim()
@@ -17,13 +38,73 @@ fun isWorkRepoPath(rawPath: String): Boolean {
 }
 
 fun isVaultPersonalRepoPath(rawPath: String): Boolean =
-    rawPath.trim().equals(VAULT_PERSONAL_REPO_PATH, ignoreCase = true)
+    rawPath.trim().equals(VAULT_PERSONAL_REPO_PATH, ignoreCase = true) ||
+        rawPath.trim().startsWith(VAULT_PERSONAL_PREFIX, ignoreCase = true)
+
+fun isVaultProjectsRepoPath(rawPath: String): Boolean =
+    rawPath.trim().equals(VAULT_PROJECTS_REPO_PATH, ignoreCase = true) ||
+        rawPath.trim().startsWith(VAULT_PROJECTS_PREFIX, ignoreCase = true)
 
 fun isVaultWorkRepoPath(rawPath: String): Boolean =
-    rawPath.trim().equals(VAULT_WORK_REPO_PATH, ignoreCase = true)
+    rawPath.trim().equals(VAULT_WORK_REPO_PATH, ignoreCase = true) ||
+        rawPath.trim().startsWith(VAULT_WORK_PREFIX, ignoreCase = true)
 
 fun isVaultRepoPath(rawPath: String): Boolean =
-    isVaultPersonalRepoPath(rawPath) || isVaultWorkRepoPath(rawPath)
+    isVaultPersonalRepoPath(rawPath) || isVaultProjectsRepoPath(rawPath) || isVaultWorkRepoPath(rawPath)
+
+fun isSpecialScopeRepoPath(rawPath: String): Boolean =
+    rawPath.trim().equals(PERSONAL_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        rawPath.trim().equals(PROJECTS_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        isWorkRepoPath(rawPath) ||
+        isVaultPersonalRepoPath(rawPath) ||
+        isVaultProjectsRepoPath(rawPath) ||
+        isVaultWorkRepoPath(rawPath)
+
+fun unwrapRepoPath(rawPath: String): String {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith(VAULT_PERSONAL_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(VAULT_PERSONAL_PREFIX.length)
+    }
+    if (trimmed.equals(VAULT_PERSONAL_REPO_PATH, ignoreCase = true)) return ""
+
+    if (trimmed.startsWith(VAULT_PROJECTS_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(VAULT_PROJECTS_PREFIX.length)
+    }
+    if (trimmed.equals(VAULT_PROJECTS_REPO_PATH, ignoreCase = true)) return ""
+
+    if (trimmed.startsWith(VAULT_WORK_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(VAULT_WORK_PREFIX.length)
+    }
+    if (trimmed.equals(VAULT_WORK_REPO_PATH, ignoreCase = true)) return WORK_NOTEBOOK_REPO_PATH
+
+    return trimmed
+}
+
+fun encodeVaultRepoPath(vaultScope: String, originalRepoPath: String): String {
+    val unwrapped = unwrapRepoPath(originalRepoPath)
+    return when {
+        vaultScope.equals(VAULT_WORK_REPO_PATH, ignoreCase = true) || vaultScope.equals("Work", ignoreCase = true) -> VAULT_WORK_REPO_PATH
+        vaultScope.equals(VAULT_PROJECTS_REPO_PATH, ignoreCase = true) || vaultScope.equals("Projects", ignoreCase = true) -> {
+            if (unwrapped.isBlank() || isSpecialScopeRepoPath(unwrapped)) VAULT_PROJECTS_REPO_PATH
+            else "$VAULT_PROJECTS_PREFIX$unwrapped"
+        }
+        else -> VAULT_PERSONAL_REPO_PATH
+    }
+}
+
+fun restoreRepoPathFromVault(targetScope: String, vaultRepoPath: String): String {
+    val unwrapped = unwrapRepoPath(vaultRepoPath)
+    return when {
+        targetScope.equals(WORK_NOTEBOOK_REPO_PATH, ignoreCase = true) || targetScope.equals("Work Notebook", ignoreCase = true) -> {
+            if (unwrapped.isBlank()) WORK_NOTEBOOK_REPO_PATH else unwrapped
+        }
+        targetScope.equals(PROJECTS_NOTEBOOK_REPO_PATH, ignoreCase = true) || targetScope.equals("Projects Notebook", ignoreCase = true) -> {
+            if (unwrapped.isBlank()) PROJECTS_NOTEBOOK_REPO_PATH else unwrapped
+        }
+        else -> ""
+    }
+}
 
 /**
  * Converts Windows paths (including URL-encoded paths from older sync records)
@@ -35,6 +116,9 @@ fun projectLabel(rawPath: String): String {
     }
     if (isVaultPersonalRepoPath(rawPath)) {
         return "Personal"
+    }
+    if (isVaultProjectsRepoPath(rawPath)) {
+        return "Projects"
     }
     if (isVaultWorkRepoPath(rawPath)) {
         return "Work"

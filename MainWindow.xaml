@@ -112,11 +112,12 @@
         <DataTemplate x:Key="SidebarItem">
             <Grid ToolTip="{Binding Tip}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Ellipse Width="7" Height="7" Fill="{Binding Dot}" Margin="0,0,8,0" VerticalAlignment="Center"/>
                 <TextBlock Grid.Column="1" Text="{Binding Display}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12.5"/>
-                <TextBlock Grid.Column="2" Text="{Binding Count}" Style="{StaticResource Dim}" Margin="6,0,0,0" VerticalAlignment="Center" FontSize="11.5"/>
+                <TextBlock Grid.Column="2" Text="📌" FontSize="10" Margin="4,0,2,0" VerticalAlignment="Center" Visibility="{Binding IsDefaultTab, Converter={StaticResource BoolToVis}}" ToolTip="Default Tab"/>
+                <TextBlock Grid.Column="3" Text="{Binding Count}" Style="{StaticResource Dim}" Margin="6,0,0,0" VerticalAlignment="Center" FontSize="11.5"/>
             </Grid>
         </DataTemplate>
     </Window.Resources>
@@ -208,7 +209,13 @@
                         <ProgressBar x:Name="ScanBar" Grid.Row="1" IsIndeterminate="True" Margin="14,0,14,6" Height="2" Visibility="Collapsed"/>
                         <TextBox x:Name="RepoFilter" Grid.Row="2" Margin="10,0,10,6" Padding="8,4" TextChanged="RepoFilter_TextChanged"
                                  ToolTip="Filter projects" FontSize="12"/>
-                        <ListBox x:Name="RepoList" Grid.Row="3" ItemTemplate="{StaticResource SidebarItem}" SelectionChanged="RepoList_SelectionChanged"/>
+                        <ListBox x:Name="RepoList" Grid.Row="3" ItemTemplate="{StaticResource SidebarItem}" SelectionChanged="RepoList_SelectionChanged" ContextMenuOpening="RepoList_ContextMenuOpening">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem x:Name="SetDefaultRepoMenuItem" Header="📌 Set as default project" Click="SetDefaultRepo_Click"/>
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                        </ListBox>
                         <Border x:Name="NoRootHint" Grid.Row="4" Margin="10" Padding="10" CornerRadius="6" Background="{StaticResource Bg2}" Visibility="Collapsed">
                             <StackPanel>
                                 <TextBlock x:Name="NoRootText" TextWrapping="Wrap" FontSize="11.5"
@@ -230,9 +237,11 @@
                         </DockPanel>
                         <TextBox x:Name="TabFilter" Grid.Row="1" Margin="10,0,10,6" Padding="8,4" TextChanged="TabFilter_TextChanged"
                                  ToolTip="Filter tabs" FontSize="12"/>
-                        <ListBox x:Name="TabList" Grid.Row="2" ItemTemplate="{StaticResource SidebarItem}" SelectionChanged="TabList_SelectionChanged">
+                        <ListBox x:Name="TabList" Grid.Row="2" ItemTemplate="{StaticResource SidebarItem}" SelectionChanged="TabList_SelectionChanged" ContextMenuOpening="TabList_ContextMenuOpening">
                             <ListBox.ContextMenu>
                                 <ContextMenu>
+                                    <MenuItem x:Name="SetDefaultTabMenuItem" Header="📌 Set as default tab" Click="SetDefaultTab_Click"/>
+                                    <Separator/>
                                     <MenuItem Header="Rename tab…" Click="RenameTab_Click"/>
                                     <MenuItem Header="Delete tab" Click="DeleteTab_Click"/>
                                 </ContextMenu>
