@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -12,12 +14,25 @@ public sealed class Database
     private readonly object _lock = new();
     private readonly bool _remoteEnabled;
     private readonly NoteScope _scope;
+    private DateTimeOffset? _lastSyncUtc;
 
+    public const string PersonalRepoPath = "Personal Notebook";
+    public const string ProjectsRepoPath = "Projects Notebook";
     public const string WorkRepoPath = "Work Notebook";
     public const string VaultPersonalRepoPath = "Vault - Personal";
+    public const string VaultProjectsRepoPath = "Vault - Projects";
     public const string VaultWorkRepoPath = "Vault - Work";
+
     public const string VaultPersonalPrefix = VaultPersonalRepoPath + "::";
+    public const string VaultProjectsPrefix = VaultProjectsRepoPath + "::";
     public const string VaultWorkPrefix = VaultWorkRepoPath + "::";
+
+    public static bool IsPersonalRepoPath(string? repoPath) =>
+        string.IsNullOrEmpty(repoPath) || string.Equals(repoPath, PersonalRepoPath, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsProjectsRepoPath(string? repoPath) =>
+        string.Equals(repoPath, ProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        (!string.IsNullOrEmpty(repoPath) && !IsSpecialScopeRepoPath(repoPath));
 
     public static bool IsWorkRepoPath(string? repoPath) =>
         string.Equals(repoPath, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
@@ -27,12 +42,21 @@ public sealed class Database
         string.Equals(repoPath, VaultPersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
         (repoPath?.StartsWith(VaultPersonalPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
 
+    public static bool IsVaultProjectsRepoPath(string? repoPath) =>
+        string.Equals(repoPath, VaultProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        (repoPath?.StartsWith(VaultProjectsPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
+
     public static bool IsVaultWorkRepoPath(string? repoPath) =>
         string.Equals(repoPath, VaultWorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
         (repoPath?.StartsWith(VaultWorkPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
 
     public static bool IsSpecialScopeRepoPath(string? repoPath) =>
-        IsWorkRepoPath(repoPath) || IsVaultPersonalRepoPath(repoPath) || IsVaultWorkRepoPath(repoPath);
+        string.Equals(repoPath, PersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(repoPath, ProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        IsWorkRepoPath(repoPath) ||
+        IsVaultPersonalRepoPath(repoPath) ||
+        IsVaultProjectsRepoPath(repoPath) ||
+        IsVaultWorkRepoPath(repoPath);
 
     public static string UnwrapRepoPath(string? repoPath)
     {
@@ -41,10 +65,17 @@ public sealed class Database
             return repoPath[VaultPersonalPrefix.Length..];
         if (string.Equals(repoPath, VaultPersonalRepoPath, StringComparison.OrdinalIgnoreCase))
             return "";
+
+        if (repoPath.StartsWith(VaultProjectsPrefix, StringComparison.OrdinalIgnoreCase))
+            return repoPath[VaultProjectsPrefix.Length..];
+        if (string.Equals(repoPath, VaultProjectsRepoPath, StringComparison.OrdinalIgnoreCase))
+            return "";
+
         if (repoPath.StartsWith(VaultWorkPrefix, StringComparison.OrdinalIgnoreCase))
             return repoPath[VaultWorkPrefix.Length..];
         if (string.Equals(repoPath, VaultWorkRepoPath, StringComparison.OrdinalIgnoreCase))
             return WorkRepoPath;
+
         return repoPath;
     }
 
@@ -53,12 +84,11 @@ public sealed class Database
         var unwrapped = UnwrapRepoPath(originalRepoPath);
         return vaultScope switch
         {
-            NoteScope.VaultPersonal => string.IsNullOrWhiteSpace(unwrapped) || IsSpecialScopeRepoPath(unwrapped)
-                ? VaultPersonalRepoPath
-                : VaultPersonalPrefix + unwrapped,
-            NoteScope.VaultWork => string.IsNullOrWhiteSpace(unwrapped) || IsWorkRepoPath(unwrapped) || IsSpecialScopeRepoPath(unwrapped)
-                ? VaultWorkRepoPath
-                : VaultWorkPrefix + unwrapped,
+            NoteScope.VaultPersonal => VaultPersonalRepoPath,
+            NoteScope.VaultProjects => string.IsNullOrWhiteSpace(unwrapped) || IsSpecialScopeRepoPath(unwrapped)
+                ? VaultProjectsRepoPath
+                : VaultProjectsPrefix + unwrapped,
+            NoteScope.VaultWork => VaultWorkRepoPath,
             _ => DefaultRepoPathFor(vaultScope)
         };
     }
@@ -68,48 +98,93 @@ public sealed class Database
         var unwrapped = UnwrapRepoPath(vaultRepoPath);
         return targetScope switch
         {
-            NoteScope.Work => string.IsNullOrWhiteSpace(unwrapped) ? WorkRepoPath : unwrapped,
-            NoteScope.Personal => IsSpecialScopeRepoPath(unwrapped) ? "" : unwrapped,
+            NoteScope.Work => WorkRepoPath,
+            NoteScope.Projects => string.IsNullOrWhiteSpace(unwrapped) ? ProjectsRepoPath : unwrapped,
+            NoteScope.Personal => "",
             _ => DefaultRepoPathFor(targetScope)
         };
     }
 
     public static string DefaultRepoPathFor(NoteScope scope) => scope switch
     {
+        NoteScope.Personal => "",
+        NoteScope.Projects => ProjectsRepoPath,
         NoteScope.Work => WorkRepoPath,
         NoteScope.VaultPersonal => VaultPersonalRepoPath,
+        NoteScope.VaultProjects => VaultProjectsRepoPath,
         NoteScope.VaultWork => VaultWorkRepoPath,
         _ => ""
     };
 
     public bool MatchesScope(string? repoPath) => _scope switch
     {
+        NoteScope.Personal => IsPersonalRepoPath(repoPath),
+        NoteScope.Projects => IsProjectsRepoPath(repoPath),
         NoteScope.Work => IsWorkRepoPath(repoPath),
         NoteScope.VaultPersonal => IsVaultPersonalRepoPath(repoPath),
+        NoteScope.VaultProjects => IsVaultProjectsRepoPath(repoPath),
         NoteScope.VaultWork => IsVaultWorkRepoPath(repoPath),
-        _ => !IsSpecialScopeRepoPath(repoPath)
+        _ => false
     };
 
     private void EnsureScopeRepoPath(NoteVM n)
     {
         switch (_scope)
         {
+            case NoteScope.Personal:
+                if (IsSpecialScopeRepoPath(n.RepoPath)) n.SetRepoPathSilent("");
+                break;
+            case NoteScope.Projects:
+                if (string.IsNullOrEmpty(n.RepoPath) || IsSpecialScopeRepoPath(n.RepoPath))
+                    n.SetRepoPathSilent(ProjectsRepoPath);
+                break;
             case NoteScope.Work:
-                if (string.IsNullOrEmpty(n.RepoPath)) n.SetRepoPathSilent(WorkRepoPath);
+                if (!IsWorkRepoPath(n.RepoPath)) n.SetRepoPathSilent(WorkRepoPath);
                 break;
             case NoteScope.VaultPersonal:
                 if (!IsVaultPersonalRepoPath(n.RepoPath))
-                    n.SetRepoPathSilent(EncodeVaultRepoPath(NoteScope.VaultPersonal, n.RepoPath));
+                    n.SetRepoPathSilent(VaultPersonalRepoPath);
+                break;
+            case NoteScope.VaultProjects:
+                if (!IsVaultProjectsRepoPath(n.RepoPath))
+                    n.SetRepoPathSilent(EncodeVaultRepoPath(NoteScope.VaultProjects, n.RepoPath));
                 break;
             case NoteScope.VaultWork:
                 if (!IsVaultWorkRepoPath(n.RepoPath))
-                    n.SetRepoPathSilent(EncodeVaultRepoPath(NoteScope.VaultWork, n.RepoPath));
+                    n.SetRepoPathSilent(VaultWorkRepoPath);
                 break;
         }
     }
 
+    static Database()
+    {
+        try
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var oldDir = Path.Combine(localAppData, "RepoNotes");
+            var newDir = Path.Combine(localAppData, "xRepoNotes");
+
+            if (Directory.Exists(oldDir))
+            {
+                Directory.CreateDirectory(newDir);
+                foreach (var file in Directory.GetFiles(oldDir))
+                {
+                    var dest = Path.Combine(newDir, Path.GetFileName(file));
+                    if (!File.Exists(dest)) File.Move(file, dest, true);
+                }
+                foreach (var dir in Directory.GetDirectories(oldDir))
+                {
+                    var dest = Path.Combine(newDir, Path.GetFileName(dir));
+                    if (!Directory.Exists(dest)) Directory.Move(dir, dest);
+                }
+                Directory.Delete(oldDir, true);
+            }
+        }
+        catch { }
+    }
+
     public static string DataDir { get; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RepoNotes");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "xRepoNotes");
 
     public string LastRemoteError { get; private set; } = "";
     public bool IsRemoteConfigured => _remoteEnabled && GetSetting("notes_api_url").Trim().Length > 0;
@@ -138,6 +213,10 @@ public sealed class Database
                 fingerprint TEXT NOT NULL,
                 updated_utc TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS custom_tabs(
+                name        TEXT PRIMARY KEY,
+                created_utc TEXT NOT NULL
+            );
             """);
     }
 
@@ -151,7 +230,9 @@ public sealed class Database
         }
     }
 
-    public List<NoteVM> LoadNotes()
+    public List<NoteVM> LoadNotes() => LoadNotesAsync().GetAwaiter().GetResult();
+
+    public async Task<List<NoteVM>> LoadNotesAsync(bool forceFullSync = false)
     {
         var cached = LoadLocalNotes();
         try
@@ -163,71 +244,107 @@ public sealed class Database
                 return cached;
             }
 
-            var allServerNotes = remote.GetNotes();
-            var deletedIds = remote.GetDeletedNoteIds();
-            cached = cached.Where(n => !deletedIds.Contains(n.Id)).ToList();
-
-            // Filter server notes by scope (Personal, Work, VaultPersonal, VaultWork)
-            var serverNotes = allServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
-
-            var configuredUrl = GetSetting("notes_api_url").Trim();
-            var firstConnection = !string.Equals(
-                GetSetting("notes_api_initialized_for"), configuredUrl, StringComparison.OrdinalIgnoreCase);
-
-            if (firstConnection && serverNotes.Count > 0 && cached.Count > 0)
+            if (!_lastSyncUtc.HasValue || forceFullSync)
             {
-                var localById = cached.ToDictionary(n => n.Id);
-                bool hasConflictingIds = serverNotes.Any(server =>
-                    localById.TryGetValue(server.Id, out var local) &&
-                    (local.Title != server.Title ||
-                     local.Body != server.Body ||
-                     local.RepoPath != (server.RepoPath ?? "")));
+                var allServerNotes = await remote.GetNotesAsync();
+                var deletedIds = await remote.GetDeletedNoteIdsAsync();
+                cached = cached.Where(n => !deletedIds.Contains(n.Id)).ToList();
 
-                if (hasConflictingIds)
-                    throw new InvalidOperationException(
-                        "This PC and xServer contain different notes with overlapping IDs. No data was changed. " +
-                        "Back up the local database and resolve the ID conflicts before connecting.");
-            }
+                var serverNotes = allServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
+                var configuredUrl = GetSetting("notes_api_url").Trim();
+                var firstConnection = !string.Equals(
+                    GetSetting("notes_api_initialized_for"), configuredUrl, StringComparison.OrdinalIgnoreCase);
 
-            if (firstConnection && cached.Count > 0)
-            {
-                var serverIds = serverNotes.Select(n => n.Id).ToHashSet();
-                foreach (var note in cached.Where(n => !serverIds.Contains(n.Id)))
+                if (firstConnection && serverNotes.Count > 0 && cached.Count > 0)
                 {
-                    EnsureScopeRepoPath(note);
-                    remote.Create(ToWrite(note, preserveId: true));
+                    var localById = cached.ToDictionary(n => n.Id);
+                    bool hasConflictingIds = serverNotes.Any(server =>
+                        localById.TryGetValue(server.Id, out var local) &&
+                        (local.Title != server.Title ||
+                         local.Body != server.Body ||
+                         local.RepoPath != (server.RepoPath ?? "")));
+
+                    if (hasConflictingIds)
+                        throw new InvalidOperationException(
+                            "This PC and xServer contain different notes with overlapping IDs. No data was changed. " +
+                            "Back up the local database and resolve the ID conflicts before connecting.");
                 }
-                serverNotes = remote.GetNotes().Where(n => MatchesScope(n.RepoPath)).ToList();
-            }
-            else if (!firstConnection)
-            {
-                var byId = serverNotes.ToDictionary(n => n.Id);
-                foreach (var local in cached)
+
+                if (firstConnection && cached.Count > 0)
                 {
-                    if (!byId.TryGetValue(local.Id, out var serverNote))
-                        continue;
-
-                    EnsureScopeRepoPath(local);
-
-                    bool contentDiffers = local.Title != serverNote.Title ||
-                                          local.Body != serverNote.Body ||
-                                          local.RepoPath != serverNote.RepoPath;
-                    if (contentDiffers && local.UpdatedUtc > serverNote.UpdatedUtc.UtcDateTime)
-                        remote.Update(local.Id, ToWrite(local, serverNote.UpdatedUtc));
+                    var serverIds = serverNotes.Select(n => n.Id).ToHashSet();
+                    foreach (var note in cached.Where(n => !serverIds.Contains(n.Id)))
+                    {
+                        EnsureScopeRepoPath(note);
+                        await remote.CreateAsync(ToWrite(note, preserveId: true));
+                    }
+                    serverNotes = (await remote.GetNotesAsync()).Where(n => MatchesScope(n.RepoPath)).ToList();
                 }
-                serverNotes = remote.GetNotes().Where(n => MatchesScope(n.RepoPath)).ToList();
+                else if (!firstConnection)
+                {
+                    var byId = serverNotes.ToDictionary(n => n.Id);
+                    foreach (var local in cached)
+                    {
+                        if (!byId.TryGetValue(local.Id, out var serverNote))
+                            continue;
+
+                        EnsureScopeRepoPath(local);
+
+                        bool contentDiffers = local.Title != serverNote.Title ||
+                                              local.Body != serverNote.Body ||
+                                              local.RepoPath != serverNote.RepoPath;
+                        if (contentDiffers && local.UpdatedUtc > serverNote.UpdatedUtc.UtcDateTime)
+                            await remote.UpdateAsync(local.Id, ToWrite(local, serverNote.UpdatedUtc));
+                    }
+                    serverNotes = (await remote.GetNotesAsync()).Where(n => MatchesScope(n.RepoPath)).ToList();
+                }
+
+                var result = serverNotes
+                    .Select(n => NoteVM.FromDb(
+                        n.Id, n.RepoPath ?? "", n.Title ?? "", n.Body ?? "",
+                        n.CreatedUtc.UtcDateTime, n.UpdatedUtc.UtcDateTime))
+                    .ToList();
+
+                ReplaceLocalNotes(result);
+                SetSetting("notes_api_initialized_for", configuredUrl);
+                if (result.Count > 0)
+                    _lastSyncUtc = result.Max(n => new DateTimeOffset(DateTime.SpecifyKind(n.UpdatedUtc, DateTimeKind.Utc)));
+                else
+                    _lastSyncUtc = DateTimeOffset.UtcNow;
+                LastRemoteError = "";
+                return result;
             }
+            else
+            {
+                // Incremental / Delta sync
+                var changedServerNotes = await remote.GetNotesAsync(_lastSyncUtc.Value);
+                var deletedIds = await remote.GetDeletedNoteIdsAsync(_lastSyncUtc.Value);
 
-            var result = serverNotes
-                .Select(n => NoteVM.FromDb(
-                    n.Id, n.RepoPath ?? "", n.Title ?? "", n.Body ?? "",
-                    n.CreatedUtc.UtcDateTime, n.UpdatedUtc.UtcDateTime))
-                .ToList();
+                if (deletedIds.Count > 0)
+                {
+                    foreach (var id in deletedIds)
+                        DeleteLocalOnly(id);
+                }
 
-            ReplaceLocalNotes(result);
-            SetSetting("notes_api_initialized_for", configuredUrl);
-            LastRemoteError = "";
-            return result;
+                if (changedServerNotes.Count > 0)
+                {
+                    var scopedChanged = changedServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
+                    foreach (var serverNote in scopedChanged)
+                    {
+                        var note = NoteVM.FromDb(
+                            serverNote.Id, serverNote.RepoPath ?? "", serverNote.Title ?? "", serverNote.Body ?? "",
+                            serverNote.CreatedUtc.UtcDateTime, serverNote.UpdatedUtc.UtcDateTime);
+                        UpsertLocalCache(note);
+                    }
+
+                    var maxUpdated = changedServerNotes.Max(n => n.UpdatedUtc);
+                    if (maxUpdated > _lastSyncUtc.Value)
+                        _lastSyncUtc = maxUpdated;
+                }
+
+                LastRemoteError = "";
+                return LoadLocalNotes();
+            }
         }
         catch (Exception ex)
         {
@@ -366,7 +483,7 @@ public sealed class Database
         }
     }
 
-    private List<NoteVM> LoadLocalNotes()
+    public List<NoteVM> LoadLocalNotes()
     {
         var list = new List<NoteVM>();
         lock (_lock)
@@ -427,6 +544,196 @@ public sealed class Database
             Bind(cmd, n);
             cmd.ExecuteNonQuery();
         }
+    }
+
+    // ---- custom tabs ----
+
+    public List<string> GetCustomTabs()
+    {
+        var list = new List<string>();
+        lock (_lock)
+        {
+            using var cmd = _c.CreateCommand();
+            cmd.CommandText = "SELECT name FROM custom_tabs ORDER BY name COLLATE NOCASE;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var name = r.GetString(0);
+                if (!string.IsNullOrWhiteSpace(name)) list.Add(name);
+            }
+        }
+        return list;
+    }
+
+    public void AddCustomTab(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        lock (_lock)
+        {
+            using var cmd = _c.CreateCommand();
+            cmd.CommandText = "INSERT INTO custom_tabs(name, created_utc) VALUES($n, $c) ON CONFLICT(name) DO NOTHING;";
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$c", DateTime.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteCustomTab(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        lock (_lock)
+        {
+            using var cmd = _c.CreateCommand();
+            cmd.CommandText = "DELETE FROM custom_tabs WHERE LOWER(name)=LOWER($n);";
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.ExecuteNonQuery();
+
+            using var updateCmd = _c.CreateCommand();
+            updateCmd.CommandText = "UPDATE notes SET repo_path='' WHERE LOWER(repo_path)=LOWER($n);";
+            updateCmd.Parameters.AddWithValue("$n", name.Trim());
+            updateCmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RenameCustomTab(string oldName, string newName)
+    {
+        if (string.IsNullOrWhiteSpace(oldName) || string.IsNullOrWhiteSpace(newName)) return;
+        lock (_lock)
+        {
+            using var cmd = _c.CreateCommand();
+            cmd.CommandText = "UPDATE custom_tabs SET name=$new WHERE LOWER(name)=LOWER($old);";
+            cmd.Parameters.AddWithValue("$new", newName.Trim());
+            cmd.Parameters.AddWithValue("$old", oldName.Trim());
+            cmd.ExecuteNonQuery();
+
+            using var updateCmd = _c.CreateCommand();
+            updateCmd.CommandText = "UPDATE notes SET repo_path=$new WHERE LOWER(repo_path)=LOWER($old);";
+            updateCmd.Parameters.AddWithValue("$new", newName.Trim());
+            updateCmd.Parameters.AddWithValue("$old", oldName.Trim());
+            updateCmd.ExecuteNonQuery();
+        }
+    }
+
+    // ---- local backup export ----
+
+    public static int ExportLocalBackup(string destinationPath)
+    {
+        if (string.IsNullOrWhiteSpace(destinationPath))
+            throw new ArgumentException("Destination backup path cannot be empty.", nameof(destinationPath));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
+
+        if (destinationPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExportZipBackup(destinationPath);
+        }
+        else
+        {
+            return ExportDatabaseBackupFile(destinationPath);
+        }
+    }
+
+    private static int ExportZipBackup(string zipPath)
+    {
+        if (File.Exists(zipPath)) File.Delete(zipPath);
+
+        using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+        int totalNotes = 0;
+
+        var dbFiles = Directory.GetFiles(DataDir, "*.db");
+        foreach (var dbFile in dbFiles)
+        {
+            var fileName = Path.GetFileName(dbFile);
+            archive.CreateEntryFromFile(dbFile, fileName);
+
+            try
+            {
+                using var conn = new SqliteConnection($"Data Source={dbFile};Mode=ReadOnly;Pooling=False");
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM notes;";
+                totalNotes += Convert.ToInt32(cmd.ExecuteScalar());
+            }
+            catch { }
+        }
+
+        return totalNotes;
+    }
+
+    private static int ExportDatabaseBackupFile(string dbPath)
+    {
+        if (File.Exists(dbPath)) File.Delete(dbPath);
+
+        var destBuilder = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.GetFullPath(dbPath),
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        };
+
+        using var destConn = new SqliteConnection(destBuilder.ToString());
+        destConn.Open();
+        using (var initCmd = destConn.CreateCommand())
+        {
+            initCmd.CommandText = """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS notes(
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repo_path   TEXT NULL,
+                    title       TEXT NOT NULL DEFAULT '',
+                    body        TEXT NOT NULL DEFAULT '',
+                    created_utc TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+                """;
+            initCmd.ExecuteNonQuery();
+        }
+
+        int exportedCount = 0;
+        var dbFiles = Directory.GetFiles(DataDir, "*.db");
+        using var tx = destConn.BeginTransaction();
+
+        foreach (var dbFile in dbFiles)
+        {
+            if (string.Equals(Path.GetFullPath(dbFile), Path.GetFullPath(dbPath), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            try
+            {
+                using var srcConn = new SqliteConnection($"Data Source={dbFile};Mode=ReadOnly;Pooling=False");
+                srcConn.Open();
+                using var readCmd = srcConn.CreateCommand();
+                readCmd.CommandText = "SELECT id, repo_path, title, body, created_utc, updated_utc FROM notes;";
+                using var reader = readCmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    using var insertCmd = destConn.CreateCommand();
+                    insertCmd.Transaction = tx;
+                    insertCmd.CommandText = """
+                        INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
+                        VALUES($id, $repo, $title, $body, $created, $updated)
+                        ON CONFLICT(id) DO UPDATE SET
+                            repo_path=excluded.repo_path,
+                            title=excluded.title,
+                            body=excluded.body,
+                            created_utc=excluded.created_utc,
+                            updated_utc=excluded.updated_utc;
+                        """;
+                    insertCmd.Parameters.AddWithValue("$id", reader.GetInt64(0));
+                    insertCmd.Parameters.AddWithValue("$repo", reader.IsDBNull(1) ? DBNull.Value : reader.GetString(1));
+                    insertCmd.Parameters.AddWithValue("$title", reader.GetString(2));
+                    insertCmd.Parameters.AddWithValue("$body", reader.GetString(3));
+                    insertCmd.Parameters.AddWithValue("$created", reader.GetString(4));
+                    insertCmd.Parameters.AddWithValue("$updated", reader.GetString(5));
+                    insertCmd.ExecuteNonQuery();
+                    exportedCount++;
+                }
+            }
+            catch { }
+        }
+
+        tx.Commit();
+        return exportedCount;
     }
 
     // ---- project fingerprint & rename handling ----

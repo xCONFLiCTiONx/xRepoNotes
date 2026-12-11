@@ -40,11 +40,14 @@
 
         <Border Height="1" Background="{StaticResource Border}" Margin="0,14,0,10"/>
         <DockPanel>
-            <Button DockPanel.Dock="Right" Content="Import local notes…" Padding="10,4" Click="ImportBackup_Click"/>
-            <TextBlock Text="Import local notes backup" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Export local backup…" Padding="10,4" Margin="0,0,8,0" Click="ExportBackup_Click"/>
+                <Button Content="Import local notes…" Padding="10,4" Click="ImportBackup_Click"/>
+            </StackPanel>
+            <TextBlock Text="Local backup &amp; central import" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
-                   Text="Import a previously exported xRepoNotes SQLite backup into the central xServer database. Existing notes with matching IDs are replaced; other notes remain unchanged."/>
+                   Text="Export your local notes to a backup file (.db or .zip), or import a previously exported backup into the central xServer database."/>
 
         <Border Height="1" Background="{StaticResource Border}" Margin="0,18,0,14"/>
 

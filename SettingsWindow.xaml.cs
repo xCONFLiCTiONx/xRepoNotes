@@ -328,6 +328,42 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private async void ExportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var savePicker = new SaveFileDialog
+        {
+            Title = "Save local notes backup",
+            Filter = "SQLite Backup Database (*.db)|*.db|Zip Archive (*.zip)|*.zip|All files (*.*)|*.*",
+            FileName = $"xRepoNotes_Backup_{DateTime.Now:yyyy-MM-dd}.db"
+        };
+        if (savePicker.ShowDialog(this) != true) return;
+
+        var button = sender as Button;
+        if (button != null)
+        {
+            button.IsEnabled = false;
+            button.Content = "Exporting…";
+        }
+        try
+        {
+            var path = savePicker.FileName;
+            var count = await Task.Run(() => Database.ExportLocalBackup(path));
+            DarkDialog.Show(this, "Export complete", $"Successfully exported local notes backup containing {count:N0} note(s) to:\n\n{path}");
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "Export failed", ex.Message);
+        }
+        finally
+        {
+            if (button != null)
+            {
+                button.IsEnabled = true;
+                button.Content = "Export local backup…";
+            }
+        }
+    }
+
     private async void ImportBackup_Click(object sender, RoutedEventArgs e)
     {
         var picker = new OpenFileDialog

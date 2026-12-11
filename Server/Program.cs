@@ -98,19 +98,53 @@ app.Use(async (context, next) =>
     await next();
 });
 
-app.MapGet("/api/notes/deletions", () => Results.Ok(Array.Empty<DeletedNoteDto>()));
+app.MapGet("/api/notes/deletions", async (string? since, CancellationToken ct) =>
+{
+    var list = new List<DeletedNoteDto>();
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var cmd = db.CreateCommand();
+    if (!string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out var sinceDto))
+    {
+        cmd.CommandText = "SELECT id, deleted_utc FROM deleted_notes WHERE julianday(deleted_utc) > julianday($since)";
+        cmd.Parameters.AddWithValue("$since", sinceDto.ToUniversalTime().ToString("O"));
+    }
+    else
+    {
+        cmd.CommandText = "SELECT id, deleted_utc FROM deleted_notes";
+    }
+    await using var reader = await cmd.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+    {
+        list.Add(new DeletedNoteDto(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1))));
+    }
+    return Results.Ok(list);
+});
 
-app.MapGet("/api/notes", async (CancellationToken ct) =>
+app.MapGet("/api/notes", async (string? since, CancellationToken ct) =>
 {
     var notes = new List<NoteDto>();
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
     await using var cmd = db.CreateCommand();
-    cmd.CommandText = """
-        SELECT id, repo_path, title, body, created_utc, updated_utc
-        FROM notes
-        ORDER BY updated_utc DESC, id DESC
-        """;
+    if (!string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out var sinceDto))
+    {
+        cmd.CommandText = """
+            SELECT id, repo_path, title, body, created_utc, updated_utc
+            FROM notes
+            WHERE julianday(updated_utc) > julianday($since)
+            ORDER BY updated_utc DESC, id DESC
+            """;
+        cmd.Parameters.AddWithValue("$since", sinceDto.ToUniversalTime().ToString("O"));
+    }
+    else
+    {
+        cmd.CommandText = """
+            SELECT id, repo_path, title, body, created_utc, updated_utc
+            FROM notes
+            ORDER BY updated_utc DESC, id DESC
+            """;
+    }
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
@@ -269,6 +303,17 @@ app.MapDelete("/api/notes/{id:long}", async (long id, DateTimeOffset expectedUpd
     var deleted = await cmd.ExecuteNonQueryAsync(ct);
     if (deleted == 1)
     {
+        await using var delLogCmd = db.CreateCommand();
+        delLogCmd.Transaction = (SqliteTransaction)tx;
+        delLogCmd.CommandText = """
+            INSERT INTO deleted_notes(id, deleted_utc)
+            VALUES($id, $del)
+            ON CONFLICT(id) DO UPDATE SET deleted_utc=excluded.deleted_utc;
+            """;
+        delLogCmd.Parameters.AddWithValue("$id", id);
+        delLogCmd.Parameters.AddWithValue("$del", DateTimeOffset.UtcNow.ToString("O"));
+        await delLogCmd.ExecuteNonQueryAsync(ct);
+
         await tx.CommitAsync(ct);
         return (IResult)Results.NoContent();
     }
@@ -405,7 +450,10 @@ static async Task InitializeDatabase(string connectionString)
         );
         CREATE INDEX IF NOT EXISTS ix_notes_repo ON notes(repo_path);
         CREATE INDEX IF NOT EXISTS ix_notes_updated ON notes(updated_utc);
-        DROP TABLE IF EXISTS deleted_notes;
+        CREATE TABLE IF NOT EXISTS deleted_notes(
+            id INTEGER PRIMARY KEY,
+            deleted_utc TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS repositories(
             path TEXT PRIMARY KEY,
             name TEXT NOT NULL,
