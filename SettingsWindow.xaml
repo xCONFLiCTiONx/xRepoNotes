@@ -47,7 +47,7 @@
             <TextBlock Text="Local backup &amp; central import" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
-                   Text="Export your local notes to a backup file (.db or .zip), or import a previously exported backup into the central xServer database."/>
+                   Text="Automatic backups are continuously maintained in %LOCALAPPDATA%\xRepoNotes\Backups (xRepoNotes-latest.db + images) for cloud backup tools like xBackup. You can also export a manual backup or import one into xServer."/>
 
         <Border Height="1" Background="{StaticResource Border}" Margin="0,18,0,14"/>
 

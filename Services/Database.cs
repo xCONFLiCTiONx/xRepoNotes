@@ -250,6 +250,24 @@ public sealed class Database
     public static string DataDir { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "xRepoNotes");
 
+    public static string BackupDir { get; } = Path.Combine(DataDir, "Backups");
+    public static string AutoBackupDbPath { get; } = Path.Combine(BackupDir, "xRepoNotes-latest.db");
+    public static string AutoBackupImagesDir { get; } = Path.Combine(BackupDir, "images");
+
+    private static readonly string[] ScopeDatabaseFiles =
+    [
+        "notes.db",
+        "projects_notebook.db",
+        "work_notebook.db",
+        "vault_personal.db",
+        "vault_projects.db",
+        "vault_work.db"
+    ];
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
     public string LastRemoteError { get; private set; } = "";
     public bool IsRemoteConfigured => _remoteEnabled && GetConfiguredApiUrl().Length > 0;
 
@@ -873,78 +891,192 @@ public sealed class Database
 
     private static int ExportDatabaseBackupFile(string dbPath)
     {
-        if (File.Exists(dbPath)) File.Delete(dbPath);
+        var fullDestPath = Path.GetFullPath(dbPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullDestPath)!);
+        var tempPath = fullDestPath + ".tmp";
+        if (File.Exists(tempPath)) File.Delete(tempPath);
 
         var destBuilder = new SqliteConnectionStringBuilder
         {
-            DataSource = Path.GetFullPath(dbPath),
+            DataSource = tempPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = false
         };
 
-        using var destConn = new SqliteConnection(destBuilder.ToString());
-        destConn.Open();
-        using (var initCmd = destConn.CreateCommand())
+        int exportedCount = 0;
+        using (var destConn = new SqliteConnection(destBuilder.ToString()))
         {
-            initCmd.CommandText = """
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS notes(
-                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    repo_path   TEXT NULL,
-                    title       TEXT NOT NULL DEFAULT '',
-                    body        TEXT NOT NULL DEFAULT '',
-                    created_utc TEXT NOT NULL,
-                    updated_utc TEXT NOT NULL
-                );
-                """;
-            initCmd.ExecuteNonQuery();
+            destConn.Open();
+            using (var initCmd = destConn.CreateCommand())
+            {
+                initCmd.CommandText = """
+                    PRAGMA journal_mode=DELETE;
+                    CREATE TABLE IF NOT EXISTS notes(
+                        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                        repo_path   TEXT NULL,
+                        title       TEXT NOT NULL DEFAULT '',
+                        body        TEXT NOT NULL DEFAULT '',
+                        created_utc TEXT NOT NULL,
+                        updated_utc TEXT NOT NULL
+                    );
+                    """;
+                initCmd.ExecuteNonQuery();
+            }
+
+            using var tx = destConn.BeginTransaction();
+
+            foreach (var fileName in ScopeDatabaseFiles)
+            {
+                var dbFile = Path.Combine(DataDir, fileName);
+                if (!File.Exists(dbFile) || string.Equals(Path.GetFullPath(dbFile), fullDestPath, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                try
+                {
+                    using var srcConn = new SqliteConnection($"Data Source={dbFile};Mode=ReadOnly;Pooling=False");
+                    srcConn.Open();
+                    using var readCmd = srcConn.CreateCommand();
+                    readCmd.CommandText = "SELECT id, repo_path, title, body, created_utc, updated_utc FROM notes;";
+                    using var reader = readCmd.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        using var insertCmd = destConn.CreateCommand();
+                        insertCmd.Transaction = tx;
+                        insertCmd.CommandText = """
+                            INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
+                            VALUES($id, $repo, $title, $body, $created, $updated)
+                            ON CONFLICT(id) DO UPDATE SET
+                                repo_path=excluded.repo_path,
+                                title=excluded.title,
+                                body=excluded.body,
+                                created_utc=excluded.created_utc,
+                                updated_utc=excluded.updated_utc;
+                            """;
+                        insertCmd.Parameters.AddWithValue("$id", reader.GetInt64(0));
+                        insertCmd.Parameters.AddWithValue("$repo", reader.IsDBNull(1) ? DBNull.Value : reader.GetString(1));
+                        insertCmd.Parameters.AddWithValue("$title", reader.GetString(2));
+                        insertCmd.Parameters.AddWithValue("$body", reader.GetString(3));
+                        insertCmd.Parameters.AddWithValue("$created", reader.GetString(4));
+                        insertCmd.Parameters.AddWithValue("$updated", reader.GetString(5));
+                        insertCmd.ExecuteNonQuery();
+                        exportedCount++;
+                    }
+                }
+                catch { }
+            }
+
+            tx.Commit();
         }
 
-        int exportedCount = 0;
-        var dbFiles = Directory.GetFiles(DataDir, "*.db");
-        using var tx = destConn.BeginTransaction();
+        File.Move(tempPath, fullDestPath, overwrite: true);
+        return exportedCount;
+    }
 
-        foreach (var dbFile in dbFiles)
+    public static (string Hash, int NoteCount) ComputeAllNotesFingerprint()
+    {
+        var merged = new SortedDictionary<long, (string Repo, string Title, string Body, string Created, string Updated)>();
+        foreach (var fileName in ScopeDatabaseFiles)
         {
-            if (string.Equals(Path.GetFullPath(dbFile), Path.GetFullPath(dbPath), StringComparison.OrdinalIgnoreCase))
-                continue;
+            var dbFile = Path.Combine(DataDir, fileName);
+            if (!File.Exists(dbFile)) continue;
 
             try
             {
                 using var srcConn = new SqliteConnection($"Data Source={dbFile};Mode=ReadOnly;Pooling=False");
                 srcConn.Open();
-                using var readCmd = srcConn.CreateCommand();
-                readCmd.CommandText = "SELECT id, repo_path, title, body, created_utc, updated_utc FROM notes;";
-                using var reader = readCmd.ExecuteReader();
-                while (reader.Read())
+                using var cmd = srcConn.CreateCommand();
+                cmd.CommandText = "SELECT id, repo_path, title, body, created_utc, updated_utc FROM notes ORDER BY id;";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
                 {
-                    using var insertCmd = destConn.CreateCommand();
-                    insertCmd.Transaction = tx;
-                    insertCmd.CommandText = """
-                        INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
-                        VALUES($id, $repo, $title, $body, $created, $updated)
-                        ON CONFLICT(id) DO UPDATE SET
-                            repo_path=excluded.repo_path,
-                            title=excluded.title,
-                            body=excluded.body,
-                            created_utc=excluded.created_utc,
-                            updated_utc=excluded.updated_utc;
-                        """;
-                    insertCmd.Parameters.AddWithValue("$id", reader.GetInt64(0));
-                    insertCmd.Parameters.AddWithValue("$repo", reader.IsDBNull(1) ? DBNull.Value : reader.GetString(1));
-                    insertCmd.Parameters.AddWithValue("$title", reader.GetString(2));
-                    insertCmd.Parameters.AddWithValue("$body", reader.GetString(3));
-                    insertCmd.Parameters.AddWithValue("$created", reader.GetString(4));
-                    insertCmd.Parameters.AddWithValue("$updated", reader.GetString(5));
-                    insertCmd.ExecuteNonQuery();
-                    exportedCount++;
+                    merged[r.GetInt64(0)] = (
+                        r.IsDBNull(1) ? "" : r.GetString(1),
+                        r.GetString(2),
+                        r.GetString(3),
+                        r.GetString(4),
+                        r.GetString(5));
                 }
             }
             catch { }
         }
 
-        tx.Commit();
-        return exportedCount;
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var sep = "|"u8;
+        foreach (var kv in merged)
+        {
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Key.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            hasher.AppendData(sep);
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Value.Repo));
+            hasher.AppendData(sep);
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Value.Title));
+            hasher.AppendData(sep);
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Value.Body));
+            hasher.AppendData(sep);
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Value.Created));
+            hasher.AppendData(sep);
+            hasher.AppendData(Encoding.UTF8.GetBytes(kv.Value.Updated));
+            hasher.AppendData("\n"u8);
+        }
+
+        return (Convert.ToHexStringLower(hasher.GetHashAndReset()), merged.Count);
+    }
+
+    public static int SyncBackupImages()
+    {
+        var srcDir = Path.Combine(DataDir, "note_images");
+        if (!Directory.Exists(srcDir)) return 0;
+
+        Directory.CreateDirectory(AutoBackupImagesDir);
+        int added = 0;
+
+        foreach (var src in Directory.GetFiles(srcDir))
+        {
+            if (src.EndsWith(".pending", StringComparison.OrdinalIgnoreCase) ||
+                src.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var dest = Path.Combine(AutoBackupImagesDir, Path.GetFileName(src));
+            if (File.Exists(dest)) continue;
+
+            try
+            {
+                if (CreateHardLinkW(dest, src, IntPtr.Zero))
+                {
+                    added++;
+                    continue;
+                }
+
+                var tmp = dest + ".tmp";
+                File.Copy(src, tmp, overwrite: true);
+                File.Move(tmp, dest, overwrite: true);
+                added++;
+            }
+            catch { }
+        }
+
+        return added;
+    }
+
+    public static (bool DbUpdated, int ImagesAdded, int NoteCount) SyncAutoBackup(Database primaryDb)
+    {
+        Directory.CreateDirectory(BackupDir);
+
+        var (hash, noteCount) = ComputeAllNotesFingerprint();
+        var previousHash = primaryDb.GetSetting("last_auto_backup_hash");
+        bool needsDbWrite = !string.Equals(hash, previousHash, StringComparison.Ordinal) ||
+                            !File.Exists(AutoBackupDbPath) ||
+                            new FileInfo(AutoBackupDbPath).Length == 0;
+
+        bool dbUpdated = false;
+        if (needsDbWrite)
+        {
+            noteCount = ExportDatabaseBackupFile(AutoBackupDbPath);
+            primaryDb.SetSetting("last_auto_backup_hash", hash);
+            dbUpdated = true;
+        }
+
+        int imagesAdded = SyncBackupImages();
+        return (dbUpdated, imagesAdded, noteCount);
     }
 
     // ---- project fingerprint & rename handling ----
@@ -1096,6 +1228,39 @@ public sealed class Database
         SetSetting("sync_revision", "0");
         _lastSyncRevision = 0;
         LastRemoteError = "";
+
+        var siblingImagesDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(backupPath))!, "images");
+        if (Directory.Exists(siblingImagesDir))
+        {
+            var destImagesDir = Path.Combine(DataDir, "note_images");
+            Directory.CreateDirectory(destImagesDir);
+            bool restoredAnyImage = false;
+            foreach (var src in Directory.GetFiles(siblingImagesDir))
+            {
+                if (src.EndsWith(".pending", StringComparison.OrdinalIgnoreCase) ||
+                    src.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var dest = Path.Combine(destImagesDir, Path.GetFileName(src));
+                if (File.Exists(dest)) continue;
+                try
+                {
+                    File.Copy(src, dest, overwrite: false);
+                    var bytes = File.ReadAllBytes(dest);
+                    var mime = NoteImageStore.DetectMimeType(bytes, dest);
+                    var id = Path.GetFileNameWithoutExtension(dest);
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        File.WriteAllText(Path.Combine(destImagesDir, id + ".pending"), mime);
+                        restoredAnyImage = true;
+                    }
+                }
+                catch { }
+            }
+            if (restoredAnyImage)
+                NoteImageStore.NotifyPendingImagesChanged();
+        }
+
         return imported;
     }
 

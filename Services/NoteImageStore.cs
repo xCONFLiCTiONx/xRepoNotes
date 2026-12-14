@@ -23,6 +23,8 @@ public static class NoteImageStore
     private static string _apiKey = "";
     public static string LastError { get; private set; } = "";
 
+    public static void NotifyPendingImagesChanged() => _hasPendingImages = true;
+
     private static string ImageDir
     {
         get
@@ -126,6 +128,7 @@ public static class NoteImageStore
                 File.WriteAllText(PendingPath(id), mime);
                 _hasPendingImages = true;
                 ThumbnailCache[id] = decoded;
+                AutoBackupService.ScheduleImageMirror();
                 return id;
             }
 
@@ -207,6 +210,7 @@ public static class NoteImageStore
 
                 File.WriteAllBytes(ImagePath(id), bytes);
                 ThumbnailCache[id] = thumb;
+                AutoBackupService.ScheduleImageMirror();
                 LastError = "";
                 return thumb;
             }
@@ -252,6 +256,7 @@ public static class NoteImageStore
                 }
 
                 File.WriteAllBytes(ImagePath(id), bytes);
+                AutoBackupService.ScheduleImageMirror();
                 LastError = "";
                 return decoded;
             }
@@ -298,6 +303,7 @@ public static class NoteImageStore
                     if (downloaded != null && downloaded.Length > 0)
                     {
                         File.WriteAllBytes(path, downloaded);
+                        AutoBackupService.ScheduleImageMirror();
                         LastError = "";
                     }
                     return downloaded;
@@ -450,6 +456,7 @@ public static class NoteImageStore
         _hasPendingImages = true;
         var thumb = DecodeImageBytes(encodedBytes, decodePixelWidth: ThumbnailDecodeWidth);
         if (thumb != null) ThumbnailCache[id] = thumb;
+        AutoBackupService.ScheduleImageMirror();
         return id;
     }
 

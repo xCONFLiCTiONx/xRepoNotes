@@ -95,6 +95,7 @@ public partial class MainWindow : Window
         _vaultProjectsDb = new Database(remoteEnabled: true, databaseFileName: "vault_projects.db", scope: NoteScope.VaultProjects);
         _vaultWorkDb = new Database(remoteEnabled: true, databaseFileName: "vault_work.db", scope: NoteScope.VaultWork);
         SyncRemoteDbSettings();
+        AutoBackupService.Initialize(_db);
 
         // Pre-clamp and restore window size, position, and maximized state BEFORE the window is displayed
         InitWindowBoundsPreLoad();
@@ -165,6 +166,7 @@ public partial class MainWindow : Window
             });
 
             await ReloadReposAsync();
+            _ = AutoBackupService.EnsureUpToDateAsync();
             _syncTimer.Start();
         };
         Closing += (_, e) =>
@@ -186,6 +188,7 @@ public partial class MainWindow : Window
                 }
                 _dirty.Clear();
             }
+            AutoBackupService.FlushIfPending();
             SaveWindowBounds();
         };
     }
@@ -324,6 +327,7 @@ public partial class MainWindow : Window
 
         var refreshedById = refreshed.ToDictionary(n => n.Id);
         bool structureChanged = false;
+        bool anyChanged = false;
 
         for (int i = target.Count - 1; i >= 0; i--)
         {
@@ -333,6 +337,7 @@ public partial class MainWindow : Window
                 existing.Edited -= OnEdited;
                 target.RemoveAt(i);
                 structureChanged = true;
+                anyChanged = true;
             }
         }
 
@@ -343,6 +348,15 @@ public partial class MainWindow : Window
             {
                 if (existing.RepoPath != serverNote.RepoPath || existing.CreatedUtc != serverNote.CreatedUtc)
                     structureChanged = true;
+
+                if (!anyChanged &&
+                    (!string.Equals(existing.Title, serverNote.Title, StringComparison.Ordinal) ||
+                     !string.Equals(existing.Body, serverNote.Body, StringComparison.Ordinal) ||
+                     !string.Equals(existing.RepoPath, serverNote.RepoPath, StringComparison.Ordinal) ||
+                     existing.UpdatedUtc != serverNote.UpdatedUtc))
+                {
+                    anyChanged = true;
+                }
 
                 existing.ApplyServerState(
                     serverNote.RepoPath,
@@ -356,6 +370,7 @@ public partial class MainWindow : Window
                 serverNote.Edited += OnEdited;
                 target.Add(serverNote);
                 structureChanged = true;
+                anyChanged = true;
             }
         }
 
@@ -367,6 +382,9 @@ public partial class MainWindow : Window
             RefreshView();
             DashScroll.ScrollToVerticalOffset(savedOffset);
         }
+
+        if (anyChanged)
+            AutoBackupService.ScheduleBackup();
     }
 
     private void InitWindowBoundsPreLoad()
@@ -1050,6 +1068,7 @@ public partial class MainWindow : Window
     {
         _saveTimer.Stop();
         if (_db == null || _dirty.Count == 0) return;
+        bool savedAny = false;
         try
         {
             foreach (var n in _dirty.ToList())
@@ -1064,14 +1083,18 @@ public partial class MainWindow : Window
                     }
                     n.Id = db.Insert(n);
                     _dirty.Remove(n);
+                    savedAny = true;
                     continue;
                 }
                 db.Update(n);
                 _dirty.Remove(n);
+                savedAny = true;
             }
             _hasSyncConflict = false;
             Recount();
             RecountTabs();
+            if (savedAny)
+                AutoBackupService.ScheduleBackup();
         }
         catch (Exception ex)
         {
@@ -1085,6 +1108,7 @@ public partial class MainWindow : Window
         _saveTimer.Stop();
         if (_db == null || _dirty.Count == 0 || _flushing) return;
         _flushing = true;
+        bool savedAny = false;
         try
         {
             foreach (var n in _dirty.ToList())
@@ -1099,14 +1123,18 @@ public partial class MainWindow : Window
                     }
                     n.Id = await db.InsertAsync(n);
                     _dirty.Remove(n);
+                    savedAny = true;
                     continue;
                 }
                 await db.UpdateAsync(n);
                 _dirty.Remove(n);
+                savedAny = true;
             }
             _hasSyncConflict = false;
             Recount();
             RecountTabs();
+            if (savedAny)
+                AutoBackupService.ScheduleBackup();
         }
         catch (Exception ex)
         {
@@ -1506,6 +1534,7 @@ public partial class MainWindow : Window
             else if (_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work) RecountTabs();
 
             RefreshView();
+            AutoBackupService.ScheduleBackup();
         }
         catch (Exception ex)
         {
@@ -2154,6 +2183,7 @@ public partial class MainWindow : Window
                 RebuildTabEntries();
 
             RefreshView();
+            AutoBackupService.ScheduleBackup();
         }
         catch (Exception ex)
         {
