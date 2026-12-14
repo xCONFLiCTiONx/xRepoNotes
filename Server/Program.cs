@@ -101,22 +101,20 @@ app.Use(async (context, next) =>
 app.MapGet("/api/notes/deletions", async (string? since, CancellationToken ct) =>
 {
     var list = new List<DeletedNoteDto>();
+    DateTimeOffset sinceDto = default;
+    var hasSince = !string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out sinceDto);
+    var sinceTicks = hasSince ? sinceDto.ToUniversalTime().UtcTicks : 0L;
+
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
     await using var cmd = db.CreateCommand();
-    if (!string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out var sinceDto))
-    {
-        cmd.CommandText = "SELECT id, deleted_utc FROM deleted_notes WHERE julianday(deleted_utc) > julianday($since)";
-        cmd.Parameters.AddWithValue("$since", sinceDto.ToUniversalTime().ToString("O"));
-    }
-    else
-    {
-        cmd.CommandText = "SELECT id, deleted_utc FROM deleted_notes";
-    }
+    cmd.CommandText = "SELECT id, deleted_utc FROM deleted_notes";
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
-        list.Add(new DeletedNoteDto(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1))));
+        var deletedUtc = DateTimeOffset.Parse(reader.GetString(1));
+        if (!hasSince || deletedUtc.ToUniversalTime().UtcTicks > sinceTicks)
+            list.Add(new DeletedNoteDto(reader.GetInt64(0), deletedUtc));
     }
     return Results.Ok(list);
 });
@@ -124,39 +122,105 @@ app.MapGet("/api/notes/deletions", async (string? since, CancellationToken ct) =
 app.MapGet("/api/notes", async (string? since, CancellationToken ct) =>
 {
     var notes = new List<NoteDto>();
+    DateTimeOffset sinceDto = default;
+    var hasSince = !string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out sinceDto);
+    var sinceTicks = hasSince ? sinceDto.ToUniversalTime().UtcTicks : 0L;
+
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
     await using var cmd = db.CreateCommand();
-    if (!string.IsNullOrWhiteSpace(since) && DateTimeOffset.TryParse(since, out var sinceDto))
-    {
-        cmd.CommandText = """
-            SELECT id, repo_path, title, body, created_utc, updated_utc
-            FROM notes
-            WHERE julianday(updated_utc) > julianday($since)
-            ORDER BY updated_utc DESC, id DESC
-            """;
-        cmd.Parameters.AddWithValue("$since", sinceDto.ToUniversalTime().ToString("O"));
-    }
-    else
-    {
-        cmd.CommandText = """
-            SELECT id, repo_path, title, body, created_utc, updated_utc
-            FROM notes
-            ORDER BY updated_utc DESC, id DESC
-            """;
-    }
+    cmd.CommandText = """
+        SELECT id, repo_path, title, body, created_utc, updated_utc
+        FROM notes
+        ORDER BY updated_utc DESC, id DESC
+        """;
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
+        var updatedUtc = DateTimeOffset.Parse(reader.GetString(5));
+        if (hasSince && updatedUtc.ToUniversalTime().UtcTicks <= sinceTicks)
+            continue;
+
         notes.Add(new NoteDto(
             reader.GetInt64(0),
             reader.IsDBNull(1) ? "" : reader.GetString(1),
             reader.GetString(2),
             reader.GetString(3),
             DateTimeOffset.Parse(reader.GetString(4)),
-            DateTimeOffset.Parse(reader.GetString(5))));
+            updatedUtc));
     }
     return Results.Ok(notes);
+});
+
+app.MapGet("/api/sync", async (long? sinceRevision, CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+
+    long currentRevision;
+    await using (var revCmd = db.CreateCommand())
+    {
+        revCmd.CommandText = "SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key='revision'";
+        var raw = await revCmd.ExecuteScalarAsync(ct);
+        currentRevision = raw is null or DBNull ? 1L : Convert.ToInt64(raw);
+    }
+
+    if (sinceRevision.HasValue && sinceRevision.Value >= currentRevision)
+        return Results.Ok(new SyncDeltaDto(currentRevision, [], []));
+
+    var hasSinceRev = sinceRevision.HasValue && sinceRevision.Value > 0;
+    var notes = new List<NoteDto>();
+    await using (var cmd = db.CreateCommand())
+    {
+        if (hasSinceRev)
+        {
+            cmd.CommandText = """
+                SELECT id, repo_path, title, body, created_utc, updated_utc
+                FROM notes
+                WHERE revision > $sinceRev
+                ORDER BY updated_utc DESC, id DESC
+                """;
+            cmd.Parameters.AddWithValue("$sinceRev", sinceRevision!.Value);
+        }
+        else
+        {
+            cmd.CommandText = """
+                SELECT id, repo_path, title, body, created_utc, updated_utc
+                FROM notes
+                ORDER BY updated_utc DESC, id DESC
+                """;
+        }
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            notes.Add(new NoteDto(
+                reader.GetInt64(0),
+                reader.IsDBNull(1) ? "" : reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                DateTimeOffset.Parse(reader.GetString(4)),
+                DateTimeOffset.Parse(reader.GetString(5))));
+        }
+    }
+
+    var deletedIds = new List<long>();
+    await using (var delCmd = db.CreateCommand())
+    {
+        if (hasSinceRev)
+        {
+            delCmd.CommandText = "SELECT id FROM deleted_notes WHERE revision > $sinceRev";
+            delCmd.Parameters.AddWithValue("$sinceRev", sinceRevision!.Value);
+        }
+        else
+        {
+            delCmd.CommandText = "SELECT id FROM deleted_notes";
+        }
+        await using var reader = await delCmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            deletedIds.Add(reader.GetInt64(0));
+    }
+
+    return Results.Ok(new SyncDeltaDto(currentRevision, notes, deletedIds));
 });
 
 
@@ -172,22 +236,24 @@ app.MapPost("/api/notes/import", async (ImportNotesRequest request, Cancellation
 
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
-    await using var tx = await db.BeginTransactionAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
     foreach (var note in request.Notes)
     {
         var created = note.CreatedUtc?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
         var updated = note.UpdatedUtc?.ToUniversalTime() ?? created;
         await using var cmd = db.CreateCommand();
-        cmd.Transaction = (SqliteTransaction)tx;
+        cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
-            VALUES($id, $repo, $title, $body, $created, $updated)
+            INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc, revision)
+            VALUES($id, $repo, $title, $body, $created, $updated, $rev)
             ON CONFLICT(id) DO UPDATE SET
                 repo_path=excluded.repo_path,
                 title=excluded.title,
                 body=excluded.body,
                 created_utc=excluded.created_utc,
-                updated_utc=excluded.updated_utc;
+                updated_utc=excluded.updated_utc,
+                revision=excluded.revision;
             """;
         cmd.Parameters.AddWithValue("$id", note.Id!.Value);
         cmd.Parameters.AddWithValue("$repo", string.IsNullOrWhiteSpace(note.RepoPath) ? DBNull.Value : note.RepoPath);
@@ -195,6 +261,7 @@ app.MapPost("/api/notes/import", async (ImportNotesRequest request, Cancellation
         cmd.Parameters.AddWithValue("$body", note.Body ?? "");
         cmd.Parameters.AddWithValue("$created", created.ToString("O"));
         cmd.Parameters.AddWithValue("$updated", updated.ToString("O"));
+        cmd.Parameters.AddWithValue("$rev", rev);
         await cmd.ExecuteNonQueryAsync(ct);
     }
     await tx.CommitAsync(ct);
@@ -234,10 +301,13 @@ app.MapPost("/api/notes", async (SaveNoteRequest request, CancellationToken ct) 
     var updated = request.UpdatedUtc?.ToUniversalTime() ?? now;
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
     await using var cmd = db.CreateCommand();
+    cmd.Transaction = tx;
     cmd.CommandText = """
-        INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
-        VALUES($id, $repo, $title, $body, $created, $updated);
+        INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc, revision)
+        VALUES($id, $repo, $title, $body, $created, $updated, $rev);
         SELECT last_insert_rowid();
         """;
     cmd.Parameters.AddWithValue("$id", request.Id is > 0 ? (object)request.Id.Value : DBNull.Value);
@@ -246,7 +316,9 @@ app.MapPost("/api/notes", async (SaveNoteRequest request, CancellationToken ct) 
     cmd.Parameters.AddWithValue("$body", request.Body ?? "");
     cmd.Parameters.AddWithValue("$created", created.ToString("O"));
     cmd.Parameters.AddWithValue("$updated", updated.ToString("O"));
+    cmd.Parameters.AddWithValue("$rev", rev);
     var id = (long)(await cmd.ExecuteScalarAsync(ct))!;
+    await tx.CommitAsync(ct);
     return Results.Created($"/api/notes/{id}", new NoteDto(
         id, request.RepoPath ?? "", request.Title ?? "", request.Body ?? "", created, updated));
 });
@@ -259,21 +331,26 @@ app.MapPut("/api/notes/{id:long}", async (long id, SaveNoteRequest request, Canc
     var updated = DateTimeOffset.UtcNow;
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
     await using var cmd = db.CreateCommand();
+    cmd.Transaction = tx;
     cmd.CommandText = """
         UPDATE notes
-        SET repo_path=$repo, title=$title, body=$body, updated_utc=$updated
+        SET repo_path=$repo, title=$title, body=$body, updated_utc=$updated, revision=$rev
         WHERE id=$id AND julianday(updated_utc)=julianday($expected);
         """;
     cmd.Parameters.AddWithValue("$repo", string.IsNullOrWhiteSpace(request.RepoPath) ? DBNull.Value : request.RepoPath);
     cmd.Parameters.AddWithValue("$title", request.Title ?? "");
     cmd.Parameters.AddWithValue("$body", request.Body ?? "");
     cmd.Parameters.AddWithValue("$updated", updated.ToString("O"));
+    cmd.Parameters.AddWithValue("$rev", rev);
     cmd.Parameters.AddWithValue("$id", id);
     cmd.Parameters.AddWithValue("$expected", request.ExpectedUpdatedUtc.Value.ToUniversalTime().ToString("O"));
     var changed = await cmd.ExecuteNonQueryAsync(ct);
     if (changed == 0)
     {
+        await tx.RollbackAsync(ct);
         await using var exists = db.CreateCommand();
         exists.CommandText = "SELECT 1 FROM notes WHERE id=$id";
         exists.Parameters.AddWithValue("$id", id);
@@ -283,9 +360,11 @@ app.MapPut("/api/notes/{id:long}", async (long id, SaveNoteRequest request, Canc
     }
 
     await using var createdCmd = db.CreateCommand();
+    createdCmd.Transaction = tx;
     createdCmd.CommandText = "SELECT created_utc FROM notes WHERE id=$id";
     createdCmd.Parameters.AddWithValue("$id", id);
     var createdUtc = DateTimeOffset.Parse((string)(await createdCmd.ExecuteScalarAsync(ct))!);
+    await tx.CommitAsync(ct);
     return (IResult)Results.Ok(new NoteDto(
         id, request.RepoPath ?? "", request.Title ?? "", request.Body ?? "", createdUtc, updated));
 });
@@ -294,9 +373,10 @@ app.MapDelete("/api/notes/{id:long}", async (long id, DateTimeOffset expectedUpd
 {
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
-    await using var tx = await db.BeginTransactionAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
     await using var cmd = db.CreateCommand();
-    cmd.Transaction = (SqliteTransaction)tx;
+    cmd.Transaction = tx;
     cmd.CommandText = "DELETE FROM notes WHERE id=$id AND julianday(updated_utc)=julianday($expected)";
     cmd.Parameters.AddWithValue("$id", id);
     cmd.Parameters.AddWithValue("$expected", expectedUpdatedUtc.ToUniversalTime().ToString("O"));
@@ -304,14 +384,15 @@ app.MapDelete("/api/notes/{id:long}", async (long id, DateTimeOffset expectedUpd
     if (deleted == 1)
     {
         await using var delLogCmd = db.CreateCommand();
-        delLogCmd.Transaction = (SqliteTransaction)tx;
+        delLogCmd.Transaction = tx;
         delLogCmd.CommandText = """
-            INSERT INTO deleted_notes(id, deleted_utc)
-            VALUES($id, $del)
-            ON CONFLICT(id) DO UPDATE SET deleted_utc=excluded.deleted_utc;
+            INSERT INTO deleted_notes(id, deleted_utc, revision)
+            VALUES($id, $del, $rev)
+            ON CONFLICT(id) DO UPDATE SET deleted_utc=excluded.deleted_utc, revision=excluded.revision;
             """;
         delLogCmd.Parameters.AddWithValue("$id", id);
         delLogCmd.Parameters.AddWithValue("$del", DateTimeOffset.UtcNow.ToString("O"));
+        delLogCmd.Parameters.AddWithValue("$rev", rev);
         await delLogCmd.ExecuteNonQueryAsync(ct);
 
         await tx.CommitAsync(ct);
@@ -431,44 +512,94 @@ app.MapGet("/api/images/{id}", async (string id, CancellationToken ct) =>
 
 app.Run();
 
+static async Task<long> NextRevisionAsync(SqliteConnection db, SqliteTransaction tx, CancellationToken ct)
+{
+    await using var cmd = db.CreateCommand();
+    cmd.Transaction = tx;
+    cmd.CommandText = """
+        INSERT INTO sync_meta(key, value) VALUES('revision', '1')
+        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+        SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'revision';
+        """;
+    return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+}
+
+static async Task EnsureColumnAsync(SqliteConnection db, string table, string column, string definition)
+{
+    await using var check = db.CreateCommand();
+    check.CommandText = $"PRAGMA table_info({table});";
+    await using var reader = await check.ExecuteReaderAsync();
+    while (await reader.ReadAsync())
+    {
+        if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            return;
+    }
+
+    await using var alter = db.CreateCommand();
+    alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+    await alter.ExecuteNonQueryAsync();
+}
+
 static async Task InitializeDatabase(string connectionString)
 {
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync();
-    await using var cmd = db.CreateCommand();
-    cmd.CommandText = """
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=NORMAL;
-        PRAGMA foreign_keys=ON;
-        CREATE TABLE IF NOT EXISTS notes(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            repo_path TEXT NULL,
-            title TEXT NOT NULL DEFAULT '',
-            body TEXT NOT NULL DEFAULT '',
-            created_utc TEXT NOT NULL,
-            updated_utc TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS ix_notes_repo ON notes(repo_path);
-        CREATE INDEX IF NOT EXISTS ix_notes_updated ON notes(updated_utc);
-        CREATE TABLE IF NOT EXISTS deleted_notes(
-            id INTEGER PRIMARY KEY,
-            deleted_utc TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS repositories(
-            path TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            updated_utc TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS images(
-            id TEXT PRIMARY KEY,
-            mime_type TEXT NOT NULL,
-            data BLOB NOT NULL,
-            created_utc TEXT NOT NULL
-        );
-        """;
-    await cmd.ExecuteNonQueryAsync();
+    await using (var cmd = db.CreateCommand())
+    {
+        cmd.CommandText = """
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS notes(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repo_path TEXT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS ix_notes_repo ON notes(repo_path);
+            CREATE INDEX IF NOT EXISTS ix_notes_updated ON notes(updated_utc);
+            CREATE TABLE IF NOT EXISTS deleted_notes(
+                id INTEGER PRIMARY KEY,
+                deleted_utc TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS sync_meta(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO sync_meta(key, value) VALUES('revision', '1');
+            CREATE TABLE IF NOT EXISTS repositories(
+                path TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                updated_utc TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS images(
+                id TEXT PRIMARY KEY,
+                mime_type TEXT NOT NULL,
+                data BLOB NOT NULL,
+                created_utc TEXT NOT NULL
+            );
+            """;
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    await EnsureColumnAsync(db, "notes", "revision", "INTEGER NOT NULL DEFAULT 1");
+    await EnsureColumnAsync(db, "deleted_notes", "revision", "INTEGER NOT NULL DEFAULT 1");
+
+    await using (var idxCmd = db.CreateCommand())
+    {
+        idxCmd.CommandText = """
+            CREATE INDEX IF NOT EXISTS ix_notes_revision ON notes(revision);
+            CREATE INDEX IF NOT EXISTS ix_deleted_notes_revision ON deleted_notes(revision);
+            """;
+        await idxCmd.ExecuteNonQueryAsync();
+    }
 }
 
+record SyncDeltaDto(long Revision, List<NoteDto> Notes, List<long> DeletedIds);
 record ImportNotesRequest(List<SaveNoteRequest> Notes);
 record DeletedNoteDto(long Id, DateTimeOffset DeletedUtc);
 

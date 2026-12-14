@@ -203,7 +203,11 @@ public sealed class NoteVM : INotifyPropertyChanged
     }
 
     private string EffectiveRepoPath => RepoNotes.Services.Database.UnwrapRepoPath(_repo);
-    public string RepoLabel => EffectiveRepoPath.Length == 0 ? "General" : Path.GetFileName(EffectiveRepoPath.TrimEnd('\\', '/'));
+    public string RepoLabel =>
+        EffectiveRepoPath.Length == 0 ||
+        string.Equals(EffectiveRepoPath, RepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
+            ? "General"
+            : Path.GetFileName(EffectiveRepoPath.TrimEnd('\\', '/'));
     public bool IsInVault => RepoNotes.Services.Database.IsVaultPersonalRepoPath(_repo) || RepoNotes.Services.Database.IsVaultProjectsRepoPath(_repo) || RepoNotes.Services.Database.IsVaultWorkRepoPath(_repo);
     public string VaultActionText => IsInVault ? "↩ Restore" : "🔒 Vault";
     public string VaultActionToolTip => IsInVault ? "Move note out of Vault" : "Send note to Vault";

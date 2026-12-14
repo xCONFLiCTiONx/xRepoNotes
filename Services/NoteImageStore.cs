@@ -18,6 +18,7 @@ public static class NoteImageStore
     private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"];
     private static readonly object ConfigLock = new();
     private static readonly ConcurrentDictionary<string, BitmapSource> ThumbnailCache = new(StringComparer.Ordinal);
+    private static volatile bool _hasPendingImages = true;
     private static string _serverUrl = "";
     private static string _apiKey = "";
     public static string LastError { get; private set; } = "";
@@ -123,6 +124,7 @@ public static class NoteImageStore
                 var id = Guid.NewGuid().ToString("N");
                 File.WriteAllBytes(ImagePath(id), rawBytes);
                 File.WriteAllText(PendingPath(id), mime);
+                _hasPendingImages = true;
                 ThumbnailCache[id] = decoded;
                 return id;
             }
@@ -382,6 +384,9 @@ public static class NoteImageStore
 
     public static async Task UploadPendingImagesAsync()
     {
+        if (!_hasPendingImages)
+            return;
+
         var (url, key) = GetConfig();
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             return;
@@ -389,19 +394,32 @@ public static class NoteImageStore
         string[] pendingFiles;
         try
         {
-            pendingFiles = Directory.GetFiles(ImageDir, "*.pending");
+            pendingFiles = await Task.Run(() => Directory.GetFiles(ImageDir, "*.pending")).ConfigureAwait(false);
         }
         catch
         {
             return;
         }
 
+        if (pendingFiles.Length == 0)
+        {
+            _hasPendingImages = false;
+            return;
+        }
+
+        bool allUploaded = true;
         foreach (var marker in pendingFiles)
         {
             var id = Path.GetFileNameWithoutExtension(marker);
             if (!string.IsNullOrWhiteSpace(id))
-                await UploadImageAsync(id).ConfigureAwait(false);
+            {
+                if (!await UploadImageAsync(id).ConfigureAwait(false))
+                    allUploaded = false;
+            }
         }
+
+        if (allUploaded)
+            _hasPendingImages = false;
     }
 
     private static bool IsSupportedImageFile(string path)
@@ -429,6 +447,7 @@ public static class NoteImageStore
         var id = Guid.NewGuid().ToString("N");
         File.WriteAllBytes(ImagePath(id), encodedBytes);
         File.WriteAllText(PendingPath(id), mimeType);
+        _hasPendingImages = true;
         var thumb = DecodeImageBytes(encodedBytes, decodePixelWidth: ThumbnailDecodeWidth);
         if (thumb != null) ThumbnailCache[id] = thumb;
         return id;

@@ -131,7 +131,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     var pageTitle by remember { mutableStateOf("") }
     var pageContent by remember { mutableStateOf("") }
     var previewMode by remember { mutableStateOf(true) }
-    var selectedTab by remember { mutableStateOf("All notes") }
+    var selectedTab by remember { mutableStateOf("General") }
     var noteOpen by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<NotePage?>(null) }
 
@@ -207,7 +207,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         val dbTabs = when {
             isWorkNotebook -> repoNotes
                 .filter { isWorkRepoPath(it.repoPath) }
-                .map { projectLabel(it.repoPath) }
+                .map { workTabLabel(it.repoPath) }
                 .filter { it.isNotBlank() && !it.equals("General", true) && !isSpecialScopeRepoPath(it) }
             isProjectsNotebook -> emptyList()
             else -> repoNotes
@@ -234,37 +234,74 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     fun createNewNoteInActiveNotebook(targetRepoOrTab: String = "") {
         val chosenRepoOrTab = when {
             targetRepoOrTab.isNotBlank() -> targetRepoOrTab
-            isProjectsNotebook -> if (selectedTab != "All repos" && selectedTab != "All notes") selectedTab else ""
+            isProjectsNotebook -> if (selectedTab != "All repos" && selectedTab != "All notes") selectedTab else "General"
             else -> if (selectedTab != "All notes") selectedTab else "General"
         }
 
-        if (isProjectsNotebook && chosenRepoOrTab.isBlank()) {
-            if (availableRepos.isNotEmpty()) {
-                dialog = "choose_repo_for_new_note"
-            } else {
-                dialogValue = ""
-                dialog = "new_project_repo_note"
-            }
-            return
-        }
-
         val targetSection = when {
-            isWorkNotebook -> section
-            isProjectsNotebook -> {
+            isWorkNotebook -> {
+                val isGen = chosenRepoOrTab.equals("General", true) || chosenRepoOrTab.equals(WORK_NOTEBOOK_REPO_PATH, true)
+                val targetTitle = if (isGen) "General" else chosenRepoOrTab.trim()
+                val targetPath = encodeWorkTabRepoPath(targetTitle)
                 notebook.sections.firstOrNull {
-                    it.repoPath.equals(chosenRepoOrTab, true) ||
-                    it.title.equals(chosenRepoOrTab, true) ||
-                    projectLabel(it.repoPath).equals(chosenRepoOrTab, true)
+                    if (isGen) {
+                        it.id == "work-general" || it.title.equals("General", true) || it.repoPath.equals(WORK_NOTEBOOK_REPO_PATH, true)
+                    } else {
+                        it.title.equals(targetTitle, true) || it.repoPath.equals(targetPath, true)
+                    }
                 } ?: NoteSection(
-                    title = chosenRepoOrTab.ifBlank { PROJECTS_NOTEBOOK_REPO_PATH },
-                    repoPath = chosenRepoOrTab.ifBlank { PROJECTS_NOTEBOOK_REPO_PATH }
+                    id = if (isGen) "work-general" else "work-tab-" + UUID.nameUUIDFromBytes(targetTitle.toByteArray(Charsets.UTF_8)).toString(),
+                    title = targetTitle,
+                    repoPath = targetPath
                 )
+            }
+            isProjectsNotebook -> {
+                val isGen = chosenRepoOrTab.equals("General", true) || chosenRepoOrTab.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)
+                if (isGen) {
+                    notebook.sections.firstOrNull {
+                        it.id == "projects-general" || it.title.equals("General", true) || it.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)
+                    } ?: NoteSection(
+                        id = "projects-general",
+                        title = "General",
+                        repoPath = PROJECTS_NOTEBOOK_REPO_PATH
+                    )
+                } else {
+                    val matchedExisting = notebook.sections.firstOrNull {
+                        it.repoPath.equals(chosenRepoOrTab, true) ||
+                            it.title.equals(chosenRepoOrTab, true) ||
+                            projectLabel(it.repoPath).equals(chosenRepoOrTab, true)
+                    }
+                    if (matchedExisting != null) {
+                        matchedExisting
+                    } else {
+                        val dbPath = repoNotes.firstOrNull {
+                            isProjectsRepoPath(it.repoPath) && projectLabel(it.repoPath).equals(chosenRepoOrTab, true)
+                        }?.repoPath
+                        val resolvedPath = dbPath ?: chosenRepoOrTab.trim()
+                        NoteSection(
+                            id = "project-" + UUID.nameUUIDFromBytes(resolvedPath.toByteArray(Charsets.UTF_8)).toString(),
+                            title = projectLabel(resolvedPath),
+                            repoPath = resolvedPath
+                        )
+                    }
+                }
             }
             isVaultNotebook -> notebook.sections.firstOrNull { isVaultPersonalRepoPath(it.repoPath) } ?: notebook.sections.first()
             else -> {
+                val isGen = chosenRepoOrTab.equals("General", true)
+                val targetTitle = if (isGen) "General" else chosenRepoOrTab.trim()
+                val targetPath = encodePersonalTabRepoPath(targetTitle)
                 notebook.sections.firstOrNull {
-                    it.title.equals(chosenRepoOrTab, true) || (chosenRepoOrTab.equals("General", true) && it.repoPath.isBlank())
-                } ?: NoteSection(title = chosenRepoOrTab, repoPath = "")
+                    if (isGen) {
+                        it.id == "general" || it.title.equals("General", true) || (it.title.isBlank() && it.repoPath.isBlank())
+                    } else {
+                        it.title.equals(targetTitle, true) || it.repoPath.equals(targetPath, true)
+                    }
+                } ?: NoteSection(
+                    id = if (isGen) "general" else "personal-tab-" + UUID.nameUUIDFromBytes(targetTitle.toByteArray(Charsets.UTF_8)).toString(),
+                    title = targetTitle,
+                    repoPath = targetPath
+                )
             }
         }
 
@@ -285,19 +322,28 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         )
 
         viewModel.setEditingNote(context, true)
+        var resolvedSectionId = targetSection.id
         mutate { all ->
             all.map { n ->
                 if (n.id == notebook.id) {
                     var secFound = false
                     val updatedSections = n.sections.map { sec ->
-                        val isMatch = if (isProjectsNotebook) {
-                            sec.repoPath.equals(targetSection.repoPath, true) || sec.title.equals(targetSection.title, true)
-                        } else {
-                            sec.id == targetSection.id || sec.title.equals(targetSection.title, true)
+                        val isMatch = when {
+                            isProjectsNotebook -> sec.id == targetSection.id || sec.repoPath.equals(targetSection.repoPath, true) || sec.title.equals(targetSection.title, true)
+                            isWorkNotebook -> sec.id == targetSection.id || sec.repoPath.equals(targetSection.repoPath, true) || sec.title.equals(targetSection.title, true)
+                            isVaultNotebook -> sec.id == targetSection.id
+                            else -> sec.id == targetSection.id || sec.title.equals(targetSection.title, true)
                         }
                         if (isMatch) {
                             secFound = true
-                            sec.copy(pages = sec.pages.filterNot { it.title.isBlank() && it.content.isBlank() && it.pcId == 0L } + newPage)
+                            resolvedSectionId = sec.id
+                            sec.copy(
+                                pages = sec.pages.filterNot {
+                                    (it.title.isBlank() || it.title.equals("New page", true) || it.title.equals("New note", true)) &&
+                                        it.content.isBlank() &&
+                                        it.pcId == 0L
+                                } + newPage
+                            )
                         } else sec
                     }
                     if (!secFound) {
@@ -309,7 +355,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             }
         }
 
-        sectionId = targetSection.id
+        sectionId = resolvedSectionId
         pageId = newPage.id
         pageTitle = ""
         pageContent = ""
@@ -457,15 +503,22 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         val isProjectsTarget = targetNotebookTitle.equals("Projects Notebook", true)
         val isWorkTarget = targetNotebookTitle.equals("Work Notebook", true)
         val isVaultTarget = targetNotebookTitle.equals(VaultNotebookStore.VAULT_TITLE, true)
+        val isGeneralTarget = targetTabName.isBlank() || targetTabName.equals("General", true)
 
         val targetRepoPath = when {
-            isProjectsTarget -> if (targetTabName.isBlank() || targetTabName.equals("General", true)) PROJECTS_NOTEBOOK_REPO_PATH else targetTabName
-            isWorkTarget -> WORK_NOTEBOOK_REPO_PATH
+            isProjectsTarget -> if (isGeneralTarget || targetTabName.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)) PROJECTS_NOTEBOOK_REPO_PATH else targetTabName
+            isWorkTarget -> encodeWorkTabRepoPath(targetTabName)
             isVaultTarget -> targetTabName
-            else -> if (targetTabName.equals("General", true)) "" else targetTabName
+            else -> encodePersonalTabRepoPath(targetTabName)
         }
 
-        val targetSectionTitle = if (targetTabName.isNotBlank()) targetTabName else "General"
+        val targetSectionTitle = when {
+            isProjectsTarget && isGeneralTarget -> "General"
+            isProjectsTarget -> projectLabel(targetRepoPath)
+            isWorkTarget -> workTabLabel(targetRepoPath)
+            targetTabName.isNotBlank() && !isGeneralTarget -> targetTabName.trim()
+            else -> "General"
+        }
 
         val movedPage = noteToMove.copy(
             updatedAt = System.currentTimeMillis(),
@@ -487,20 +540,42 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                 var sectionFound = false
                 val updatedSections = nb.sections.map { sec ->
                     val isMatch = when {
-                        isProjectsTarget -> sec.repoPath.equals(targetRepoPath, true) || sec.title.equals(targetSectionTitle, true) || projectLabel(sec.repoPath).equals(targetSectionTitle, true)
+                        isProjectsTarget -> if (isGeneralTarget) {
+                            sec.id == "projects-general" || sec.title.equals("General", true) || sec.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)
+                        } else {
+                            sec.repoPath.equals(targetRepoPath, true) || sec.title.equals(targetSectionTitle, true) || projectLabel(sec.repoPath).equals(targetSectionTitle, true)
+                        }
+                        isWorkTarget -> if (targetSectionTitle.equals("General", true)) {
+                            sec.id == "work-general" || sec.title.equals("General", true) || sec.repoPath.equals(WORK_NOTEBOOK_REPO_PATH, true)
+                        } else {
+                            sec.title.equals(targetSectionTitle, true) || sec.repoPath.equals(targetRepoPath, true)
+                        }
                         isVaultTarget -> isVaultTargetMatch(sec, targetTabName)
-                        else -> sec.title.equals(targetSectionTitle, true) || (targetSectionTitle.equals("General", true) && sec.repoPath.isBlank())
+                        else -> if (targetSectionTitle.equals("General", true)) {
+                            sec.id == "general" || sec.title.equals("General", true) || sec.repoPath.isBlank()
+                        } else {
+                            sec.title.equals(targetSectionTitle, true) || sec.repoPath.equals(targetRepoPath, true)
+                        }
                     }
                     if (isMatch) {
                         sectionFound = true
                         sec.copy(
-                            pages = sec.pages.filterNot { (it.title == "New page" || it.title == "New note") && it.content.isBlank() && it.pcId == 0L } + movedPage
+                            pages = sec.pages.filterNot { (it.title.isBlank() || it.title == "New page" || it.title == "New note") && it.content.isBlank() && it.pcId == 0L } + movedPage
                         )
                     } else sec
                 }
 
                 if (!sectionFound) {
+                    val newSecId = when {
+                        isProjectsTarget && isGeneralTarget -> "projects-general"
+                        isProjectsTarget -> "project-" + UUID.nameUUIDFromBytes(targetRepoPath.toByteArray(Charsets.UTF_8)).toString()
+                        isWorkTarget && targetSectionTitle.equals("General", true) -> "work-general"
+                        isWorkTarget -> "work-tab-" + UUID.nameUUIDFromBytes(targetSectionTitle.toByteArray(Charsets.UTF_8)).toString()
+                        targetSectionTitle.equals("General", true) -> "general"
+                        else -> "personal-tab-" + UUID.nameUUIDFromBytes(targetSectionTitle.toByteArray(Charsets.UTF_8)).toString()
+                    }
                     val newSection = NoteSection(
+                        id = newSecId,
                         title = targetSectionTitle,
                         repoPath = targetRepoPath,
                         pages = listOf(movedPage)
@@ -512,8 +587,9 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             } else nb
         }
 
-        if (targetTabName.isNotBlank() && !isProjectsTarget && !isWorkTarget && !isVaultTarget) {
-            tabStore.addCustomTab(PERSONAL_NOTEBOOK_REPO_PATH, targetTabName)
+        if (!targetSectionTitle.equals("General", true) && !isProjectsTarget && !isVaultTarget) {
+            val tabScope = if (isWorkTarget) WORK_NOTEBOOK_REPO_PATH else PERSONAL_NOTEBOOK_REPO_PATH
+            tabStore.addCustomTab(tabScope, targetSectionTitle)
             refreshTabs()
         }
 
@@ -522,7 +598,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         viewModel.scheduleAutoSync(context)
         noteOpen = false
         previewMode = true
-        Toast.makeText(context, "Note moved to $targetNotebookTitle" + if (targetTabName.isNotBlank()) " ($targetTabName)" else "", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Note moved to $targetNotebookTitle" + if (targetSectionTitle.isNotBlank()) " ($targetSectionTitle)" else "", Toast.LENGTH_SHORT).show()
     }
 
     ModalNavigationDrawer(
@@ -546,7 +622,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                 !it.title.equals("Work Notebook", true) &&
                                 !it.title.equals(VaultNotebookStore.VAULT_TITLE, true)
                             }
-                            selectedTab = "All notes"
+                            selectedTab = "General"
                             noteOpen = false
                             notebookId = personal.id
                             sectionId = personal.sections.first().id
@@ -562,7 +638,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                             destination = Destination.NOTES
                             val projects = notebooks.firstOrNull { it.title.equals("Projects Notebook", true) }
                                 ?: Notebook(title = "Projects Notebook")
-                            selectedTab = "All notes"
+                            selectedTab = "General"
                             noteOpen = false
                             notebookId = projects.id
                             sectionId = projects.sections.first().id
@@ -577,7 +653,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         onClick = {
                             destination = Destination.NOTES
                             val work = notebooks.first { it.title.equals("Work Notebook", true) }
-                            selectedTab = "All notes"
+                            selectedTab = "General"
                             noteOpen = false
                             notebookId = work.id
                             sectionId = work.sections.first().id
@@ -715,6 +791,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                 }
                                 isProjectsNotebook -> when {
                                     selectedTab == "All repos" || selectedTab == "All notes" -> true
+                                    selectedTab.equals("General", true) -> item.first.id == "projects-general" ||
+                                        item.first.title.equals("General", true) ||
+                                        item.first.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true) ||
+                                        item.first.repoPath.isBlank()
                                     else -> item.first.repoPath.equals(selectedTab, ignoreCase = true) ||
                                             item.first.title.equals(selectedTab, ignoreCase = true) ||
                                             projectLabel(item.first.repoPath).equals(selectedTab, ignoreCase = true)
@@ -774,6 +854,11 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                             selected = selectedTab == "All repos" || selectedTab == "All notes",
                                             onClick = { selectedTab = "All repos" },
                                             label = { Text("All repos") }
+                                        )
+                                        FilterChip(
+                                            selected = selectedTab.equals("General", true),
+                                            onClick = { selectedTab = "General" },
+                                            label = { Text("General") }
                                         )
 
                                         availableRepos.forEach { repoName ->
@@ -878,7 +963,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        gridItems(dashboardCards, key = { it.second.id }) { item ->
+                                        gridItems(dashboardCards, key = { "${it.first.id}:${it.second.id}" }) { item ->
                                             val effectiveRepo = item.first.repoPath.ifBlank { item.first.title }
                                             val accent = projectAccentColor(effectiveRepo)
                                             val cardColor = projectCardColor(effectiveRepo)
@@ -1530,6 +1615,22 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                     val newName = dialogValue.trim()
                     val oldName = dialogTargetTab
                     if (tabStore.renameCustomTab(activeScope, oldName, newName)) {
+                        val now = System.currentTimeMillis()
+                        val updated = notebooks.map { nb ->
+                            if (nb.id != notebook.id) nb
+                            else nb.copy(sections = nb.sections.map { sec ->
+                                if (sec.title.equals(oldName, true)) {
+                                    sec.copy(
+                                        title = newName,
+                                        repoPath = if (isWorkNotebook) encodeWorkTabRepoPath(newName) else encodePersonalTabRepoPath(newName),
+                                        pages = sec.pages.map { p -> p.copy(updatedAt = now, isDirty = true) }
+                                    )
+                                } else sec
+                            })
+                        }
+                        notebooks = updated
+                        persistNotebooks(updated)
+                        viewModel.scheduleAutoSync(context)
                         refreshTabs()
                         selectedTab = newName
                     } else {
@@ -1548,8 +1649,32 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                 TextButton(onClick = {
                     val oldTab = dialogTargetTab
                     tabStore.deleteCustomTab(activeScope, oldTab)
+                    val now = System.currentTimeMillis()
+                    val updated = notebooks.map { nb ->
+                        if (nb.id != notebook.id) nb
+                        else {
+                            val movedPages = nb.sections
+                                .filter { it.title.equals(oldTab, true) }
+                                .flatMap { it.pages }
+                                .filterNot { (it.title.isBlank() || it.title.equals("New page", true) || it.title.equals("New note", true)) && it.content.isBlank() && it.pcId == 0L }
+                                .map { it.copy(updatedAt = now, isDirty = true) }
+                            val remainingSections = nb.sections.filterNot { it.title.equals(oldTab, true) }
+                            val withMoved = remainingSections.map { sec ->
+                                val isGen = sec.title.equals("General", true) || sec.id == "general" || sec.id == "work-general"
+                                if (isGen && movedPages.isNotEmpty()) {
+                                    sec.copy(
+                                        pages = sec.pages.filterNot { (it.title.isBlank() || it.title.equals("New page", true) || it.title.equals("New note", true)) && it.content.isBlank() && it.pcId == 0L } + movedPages
+                                    )
+                                } else sec
+                            }
+                            nb.copy(sections = withMoved)
+                        }
+                    }
+                    notebooks = updated
+                    persistNotebooks(updated)
+                    viewModel.scheduleAutoSync(context)
                     refreshTabs()
-                    selectedTab = "All notes"
+                    selectedTab = "General"
                     dialog = ""
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
@@ -1562,8 +1687,8 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             val isVaultNotebook = notebook.title.equals(VaultNotebookStore.VAULT_TITLE, true)
 
             val activeSectionsOrTabs = when {
-                isProjectsNotebook -> availableRepos
-                isWorkNotebook -> listOf("Work")
+                isProjectsNotebook -> listOf("General") + availableRepos
+                isWorkNotebook -> availableTabs
                 isVaultNotebook -> listOf("Personal", "Projects", "Work")
                 else -> availableTabs
             }
@@ -1602,7 +1727,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("＋ Create new repo & move…", modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
-                        } else if (!isWorkNotebook && !isVaultNotebook) {
+                        } else if (!isVaultNotebook) {
                             TextButton(
                                 onClick = {
                                     dialogValue = ""
@@ -1628,7 +1753,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         if (!notebook.title.equals("Projects Notebook", true)) {
                             TextButton(
                                 onClick = {
-                                    moveNoteToTarget(targetNote, "Projects Notebook", PROJECTS_NOTEBOOK_REPO_PATH)
+                                    moveNoteToTarget(targetNote, "Projects Notebook", "General")
                                     dialog = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -1637,7 +1762,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         if (!notebook.title.equals("Work Notebook", true)) {
                             TextButton(
                                 onClick = {
-                                    moveNoteToTarget(targetNote, "Work Notebook", WORK_NOTEBOOK_REPO_PATH)
+                                    moveNoteToTarget(targetNote, "Work Notebook", "General")
                                     dialog = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()

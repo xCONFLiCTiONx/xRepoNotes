@@ -10,11 +10,15 @@ namespace RepoNotes.Services;
 /// <summary>Local SQLite cache and optional central xServer notes API client.</summary>
 public sealed class Database
 {
+    public sealed record SyncResult(bool HasChanges, List<NoteVM>? Notes);
+
     private readonly SqliteConnection _c;
     private readonly object _lock = new();
     private readonly bool _remoteEnabled;
     private readonly NoteScope _scope;
-    private DateTimeOffset? _lastSyncUtc;
+    private string? _overrideUrl;
+    private string? _overrideKey;
+    private long _lastSyncRevision;
 
     public const string PersonalRepoPath = "Personal Notebook";
     public const string ProjectsRepoPath = "Projects Notebook";
@@ -23,6 +27,7 @@ public sealed class Database
     public const string VaultProjectsRepoPath = "Vault - Projects";
     public const string VaultWorkRepoPath = "Vault - Work";
 
+    public const string WorkTabPrefix = WorkRepoPath + "::";
     public const string VaultPersonalPrefix = VaultPersonalRepoPath + "::";
     public const string VaultProjectsPrefix = VaultProjectsRepoPath + "::";
     public const string VaultWorkPrefix = VaultWorkRepoPath + "::";
@@ -39,7 +44,8 @@ public sealed class Database
 
     public static bool IsWorkRepoPath(string? repoPath) =>
         string.Equals(repoPath, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(repoPath, "work", StringComparison.OrdinalIgnoreCase);
+        string.Equals(repoPath, "work", StringComparison.OrdinalIgnoreCase) ||
+        (repoPath?.StartsWith(WorkTabPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
 
     public static bool IsVaultPersonalRepoPath(string? repoPath) =>
         string.Equals(repoPath, VaultPersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
@@ -79,7 +85,61 @@ public sealed class Database
         if (string.Equals(repoPath, VaultWorkRepoPath, StringComparison.OrdinalIgnoreCase))
             return WorkRepoPath;
 
+        if (repoPath.StartsWith(WorkTabPrefix, StringComparison.OrdinalIgnoreCase))
+            return repoPath[WorkTabPrefix.Length..];
+        if (string.Equals(repoPath, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(repoPath, "work", StringComparison.OrdinalIgnoreCase))
+            return "";
+
         return repoPath;
+    }
+
+    public static string GetTabNameForScope(NoteScope scope, string? repoPath)
+    {
+        var trimmed = (repoPath ?? "").Trim();
+        if (scope == NoteScope.Work)
+        {
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "work", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase))
+                return "";
+            if (trimmed.StartsWith(WorkTabPrefix, StringComparison.OrdinalIgnoreCase))
+                return trimmed[WorkTabPrefix.Length..].Trim();
+            return IsSpecialScopeRepoPath(trimmed) ? "" : trimmed;
+        }
+        if (scope == NoteScope.Personal)
+        {
+            if (trimmed.Length == 0 ||
+                IsSpecialScopeRepoPath(trimmed) ||
+                string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase))
+                return "";
+            return trimmed;
+        }
+        return UnwrapRepoPath(trimmed);
+    }
+
+    public static string EncodeRepoPathForScope(NoteScope scope, string? tabOrRepo)
+    {
+        var trimmed = (tabOrRepo ?? "").Trim();
+        return scope switch
+        {
+            NoteScope.Personal => trimmed.Length == 0 || string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : trimmed,
+            NoteScope.Work => trimmed.Length == 0 ||
+                              string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(trimmed, WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(trimmed, "work", StringComparison.OrdinalIgnoreCase)
+                ? WorkRepoPath
+                : (trimmed.StartsWith(WorkTabPrefix, StringComparison.OrdinalIgnoreCase) ? trimmed : WorkTabPrefix + trimmed),
+            NoteScope.Projects => trimmed.Length == 0 ||
+                                  string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(trimmed, ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
+                ? ProjectsRepoPath
+                : trimmed,
+            _ => DefaultRepoPathFor(scope)
+        };
     }
 
     public static string EncodeVaultRepoPath(NoteScope vaultScope, string? originalRepoPath)
@@ -101,7 +161,7 @@ public sealed class Database
         var unwrapped = UnwrapRepoPath(vaultRepoPath);
         return targetScope switch
         {
-            NoteScope.Work => string.IsNullOrWhiteSpace(unwrapped) ? WorkRepoPath : unwrapped,
+            NoteScope.Work => string.IsNullOrWhiteSpace(unwrapped) ? WorkRepoPath : EncodeRepoPathForScope(NoteScope.Work, unwrapped),
             NoteScope.Projects => string.IsNullOrWhiteSpace(unwrapped) ? ProjectsRepoPath : unwrapped,
             NoteScope.Personal => "",
             _ => DefaultRepoPathFor(targetScope)
@@ -191,7 +251,16 @@ public sealed class Database
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "xRepoNotes");
 
     public string LastRemoteError { get; private set; } = "";
-    public bool IsRemoteConfigured => _remoteEnabled && GetSetting("notes_api_url").Trim().Length > 0;
+    public bool IsRemoteConfigured => _remoteEnabled && GetConfiguredApiUrl().Length > 0;
+
+    public void ConfigureRemote(string? url, string? apiKey)
+    {
+        _overrideUrl = (url ?? "").Trim();
+        _overrideKey = (apiKey ?? "").Trim();
+    }
+
+    private string GetConfiguredApiUrl() => _overrideUrl ?? GetSetting("notes_api_url").Trim();
+    private string GetConfiguredApiKey() => _overrideKey ?? GetSecret("notes_api_key");
 
     public Database(bool remoteEnabled = true, string databaseFileName = "notes.db", bool isWork = false, NoteScope? scope = null)
     {
@@ -238,26 +307,63 @@ public sealed class Database
 
     public async Task<List<NoteVM>> LoadNotesAsync(bool forceFullSync = false)
     {
-        var cached = LoadLocalNotes();
-        try
-        {
-            using var remote = CreateRemoteClient();
-            if (remote == null)
-            {
-                LastRemoteError = "";
-                return cached;
-            }
+        var sync = await SyncDeltaAsync(forceFullSync).ConfigureAwait(false);
+        return sync.Notes ?? await Task.Run(LoadLocalNotes).ConfigureAwait(false);
+    }
 
-            if (!_lastSyncUtc.HasValue || forceFullSync)
+    public Task<SyncResult> SyncDeltaAsync(bool forceFullSync = false) =>
+        Task.Run(async () =>
+        {
+            try
             {
-                var allServerNotes = await remote.GetNotesAsync();
-                var deletedIds = await remote.GetDeletedNoteIdsAsync();
+                using var remote = CreateRemoteClient();
+                if (remote == null)
+                {
+                    LastRemoteError = "";
+                    return new SyncResult(false, null);
+                }
+
+                var configuredUrl = GetConfiguredApiUrl();
+                var initializedFor = GetSetting("notes_api_initialized_for");
+                var firstConnection = !string.Equals(initializedFor, configuredUrl, StringComparison.OrdinalIgnoreCase);
+
+                if (_lastSyncRevision <= 0 && !firstConnection)
+                    long.TryParse(GetSetting("sync_revision"), out _lastSyncRevision);
+
+                if (!firstConnection && _lastSyncRevision > 0 && !forceFullSync)
+                {
+                    var delta = await remote.GetSyncDeltaAsync(_lastSyncRevision).ConfigureAwait(false);
+                    if (delta != null)
+                    {
+                        if (delta.Revision == _lastSyncRevision && delta.Notes.Count == 0 && delta.DeletedIds.Count == 0)
+                        {
+                            LastRemoteError = "";
+                            return new SyncResult(false, null);
+                        }
+
+                        if (delta.Revision >= _lastSyncRevision)
+                        {
+                            bool scopeChanged = ApplySyncDelta(delta);
+                            _lastSyncRevision = delta.Revision;
+                            LastRemoteError = "";
+                            return scopeChanged
+                                ? new SyncResult(true, LoadLocalNotes())
+                                : new SyncResult(false, null);
+                        }
+                        // Server revision went backwards (e.g., server backup restored); fall through to full sync.
+                    }
+                }
+
+                var cached = LoadLocalNotes();
+                var fullDelta = await remote.GetSyncDeltaAsync(null).ConfigureAwait(false);
+                var allServerNotes = fullDelta?.Notes ?? await remote.GetNotesAsync().ConfigureAwait(false);
+                var deletedIds = fullDelta?.DeletedIds.ToHashSet() ?? await remote.GetDeletedNoteIdsAsync().ConfigureAwait(false);
+                long serverRevision = fullDelta?.Revision ?? 0L;
+
+                var originalCached = cached;
                 cached = cached.Where(n => !deletedIds.Contains(n.Id)).ToList();
 
                 var serverNotes = allServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
-                var configuredUrl = GetSetting("notes_api_url").Trim();
-                var firstConnection = !string.Equals(
-                    GetSetting("notes_api_initialized_for"), configuredUrl, StringComparison.OrdinalIgnoreCase);
 
                 if (firstConnection && serverNotes.Count > 0 && cached.Count > 0)
                 {
@@ -274,15 +380,16 @@ public sealed class Database
                             "Back up the local database and resolve the ID conflicts before connecting.");
                 }
 
+                bool uploadedAny = false;
                 if (firstConnection && cached.Count > 0)
                 {
                     var serverIds = serverNotes.Select(n => n.Id).ToHashSet();
                     foreach (var note in cached.Where(n => !serverIds.Contains(n.Id)))
                     {
                         EnsureScopeRepoPath(note);
-                        await remote.CreateAsync(ToWrite(note, preserveId: true));
+                        await remote.CreateAsync(ToWrite(note, preserveId: true)).ConfigureAwait(false);
+                        uploadedAny = true;
                     }
-                    serverNotes = (await remote.GetNotesAsync()).Where(n => MatchesScope(n.RepoPath)).ToList();
                 }
                 else if (!firstConnection)
                 {
@@ -298,9 +405,19 @@ public sealed class Database
                                               local.Body != serverNote.Body ||
                                               local.RepoPath != serverNote.RepoPath;
                         if (contentDiffers && local.UpdatedUtc > serverNote.UpdatedUtc.UtcDateTime)
-                            await remote.UpdateAsync(local.Id, ToWrite(local, serverNote.UpdatedUtc));
+                        {
+                            await remote.UpdateAsync(local.Id, ToWrite(local, serverNote.UpdatedUtc)).ConfigureAwait(false);
+                            uploadedAny = true;
+                        }
                     }
-                    serverNotes = (await remote.GetNotesAsync()).Where(n => MatchesScope(n.RepoPath)).ToList();
+                }
+
+                if (uploadedAny)
+                {
+                    fullDelta = await remote.GetSyncDeltaAsync(null).ConfigureAwait(false);
+                    allServerNotes = fullDelta?.Notes ?? await remote.GetNotesAsync().ConfigureAwait(false);
+                    serverRevision = fullDelta?.Revision ?? serverRevision;
+                    serverNotes = allServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
                 }
 
                 var result = serverNotes
@@ -309,83 +426,159 @@ public sealed class Database
                         n.CreatedUtc.UtcDateTime, n.UpdatedUtc.UtcDateTime))
                     .ToList();
 
-                ReplaceLocalNotes(result);
-                SetSetting("notes_api_initialized_for", configuredUrl);
-                if (result.Count > 0)
-                    _lastSyncUtc = result.Max(n => new DateTimeOffset(DateTime.SpecifyKind(n.UpdatedUtc, DateTimeKind.Utc)));
-                else
-                    _lastSyncUtc = DateTimeOffset.UtcNow;
+                bool notesChanged = !NotesListsMatch(originalCached, result);
+                if (notesChanged)
+                    ReplaceLocalNotes(result);
+
+                if (firstConnection)
+                    SetSetting("notes_api_initialized_for", configuredUrl);
+
+                if (serverRevision > 0 && serverRevision != _lastSyncRevision)
+                {
+                    SetSetting("sync_revision", serverRevision.ToString());
+                    _lastSyncRevision = serverRevision;
+                }
+
                 LastRemoteError = "";
-                return result;
+                return new SyncResult(notesChanged, notesChanged ? result : null);
             }
-            else
+            catch (Exception ex)
             {
-                // Incremental / Delta sync
-                var changedServerNotes = await remote.GetNotesAsync(_lastSyncUtc.Value);
-                var deletedIds = await remote.GetDeletedNoteIdsAsync(_lastSyncUtc.Value);
-
-                if (deletedIds.Count > 0)
-                {
-                    foreach (var id in deletedIds)
-                        DeleteLocalOnly(id);
-                }
-
-                if (changedServerNotes.Count > 0)
-                {
-                    var scopedChanged = changedServerNotes.Where(n => MatchesScope(n.RepoPath)).ToList();
-                    foreach (var serverNote in scopedChanged)
-                    {
-                        var note = NoteVM.FromDb(
-                            serverNote.Id, serverNote.RepoPath ?? "", serverNote.Title ?? "", serverNote.Body ?? "",
-                            serverNote.CreatedUtc.UtcDateTime, serverNote.UpdatedUtc.UtcDateTime);
-                        UpsertLocalCache(note);
-                    }
-
-                    var maxUpdated = changedServerNotes.Max(n => n.UpdatedUtc);
-                    if (maxUpdated > _lastSyncUtc.Value)
-                        _lastSyncUtc = maxUpdated;
-                }
-
-                LastRemoteError = "";
-                return LoadLocalNotes();
+                LastRemoteError = ex.Message;
+                return new SyncResult(false, null);
             }
-        }
-        catch (Exception ex)
+        });
+
+    private bool ApplySyncDelta(SyncDeltaResponse delta)
+    {
+        bool scopeChanged = false;
+        lock (_lock)
         {
-            LastRemoteError = ex.Message;
-            return cached;
+            using var tx = _c.BeginTransaction();
+
+            foreach (var id in delta.DeletedIds)
+            {
+                using var del = _c.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM notes WHERE id=$id";
+                del.Parameters.AddWithValue("$id", id);
+                if (del.ExecuteNonQuery() > 0)
+                    scopeChanged = true;
+            }
+
+            foreach (var serverNote in delta.Notes)
+            {
+                if (MatchesScope(serverNote.RepoPath))
+                {
+                    var repo = serverNote.RepoPath ?? "";
+                    var title = serverNote.Title ?? "";
+                    var body = serverNote.Body ?? "";
+                    var created = serverNote.CreatedUtc.UtcDateTime.ToString("O");
+                    var updated = serverNote.UpdatedUtc.UtcDateTime.ToString("O");
+
+                    using var upsert = _c.CreateCommand();
+                    upsert.Transaction = tx;
+                    upsert.CommandText = """
+                        INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc)
+                        VALUES($id, $r, $t, $b, $c, $u)
+                        ON CONFLICT(id) DO UPDATE SET
+                            repo_path=$r,
+                            title=$t,
+                            body=$b,
+                            created_utc=$c,
+                            updated_utc=$u
+                        WHERE COALESCE(notes.repo_path, '') IS NOT COALESCE($r, '')
+                           OR notes.title IS NOT $t
+                           OR notes.body IS NOT $b
+                           OR notes.created_utc IS NOT $c
+                           OR notes.updated_utc IS NOT $u;
+                        """;
+                    upsert.Parameters.AddWithValue("$id", serverNote.Id);
+                    upsert.Parameters.AddWithValue("$r", string.IsNullOrEmpty(repo) ? DBNull.Value : repo);
+                    upsert.Parameters.AddWithValue("$t", title);
+                    upsert.Parameters.AddWithValue("$b", body);
+                    upsert.Parameters.AddWithValue("$c", created);
+                    upsert.Parameters.AddWithValue("$u", updated);
+                    if (upsert.ExecuteNonQuery() > 0)
+                        scopeChanged = true;
+                }
+                else
+                {
+                    using var del = _c.CreateCommand();
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM notes WHERE id=$id";
+                    del.Parameters.AddWithValue("$id", serverNote.Id);
+                    if (del.ExecuteNonQuery() > 0)
+                        scopeChanged = true;
+                }
+            }
+
+            using (var revCmd = _c.CreateCommand())
+            {
+                revCmd.Transaction = tx;
+                revCmd.CommandText = "INSERT INTO settings(key,value) VALUES('sync_revision',$v) ON CONFLICT(key) DO UPDATE SET value=$v";
+                revCmd.Parameters.AddWithValue("$v", delta.Revision.ToString());
+                revCmd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
         }
+        return scopeChanged;
     }
 
-    public long Insert(NoteVM n)
+    private static bool NotesListsMatch(List<NoteVM> a, List<NoteVM> b)
+    {
+        if (a.Count != b.Count) return false;
+        var map = a.ToDictionary(n => n.Id);
+        foreach (var item in b)
+        {
+            if (!map.TryGetValue(item.Id, out var match)) return false;
+            if (!string.Equals(match.RepoPath, item.RepoPath, StringComparison.Ordinal) ||
+                !string.Equals(match.Title, item.Title, StringComparison.Ordinal) ||
+                !string.Equals(match.Body, item.Body, StringComparison.Ordinal) ||
+                match.CreatedUtc != item.CreatedUtc ||
+                match.UpdatedUtc != item.UpdatedUtc)
+                return false;
+        }
+        return true;
+    }
+
+    public long Insert(NoteVM n) => InsertAsync(n).GetAwaiter().GetResult();
+
+    public async Task<long> InsertAsync(NoteVM n)
     {
         EnsureScopeRepoPath(n);
 
         using var remote = CreateRemoteClient();
         if (remote != null)
         {
-            var created = remote.Create(ToWrite(n));
+            var created = await remote.CreateAsync(ToWrite(n)).ConfigureAwait(false);
             n.Id = created.Id;
             n.CreatedUtc = created.CreatedUtc.UtcDateTime;
             n.MarkServerSaved(created.UpdatedUtc.UtcDateTime);
-            InsertLocalWithId(n);
+            await Task.Run(() => InsertLocalWithId(n)).ConfigureAwait(false);
             LastRemoteError = "";
             return n.Id;
         }
 
-        lock (_lock)
+        return await Task.Run(() =>
         {
-            using var cmd = _c.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO notes(repo_path, title, body, created_utc, updated_utc)
-                VALUES($r, $t, $b, $c, $u); SELECT last_insert_rowid();
-                """;
-            Bind(cmd, n);
-            return (long)cmd.ExecuteScalar()!;
-        }
+            lock (_lock)
+            {
+                using var cmd = _c.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO notes(repo_path, title, body, created_utc, updated_utc)
+                    VALUES($r, $t, $b, $c, $u); SELECT last_insert_rowid();
+                    """;
+                Bind(cmd, n);
+                return (long)cmd.ExecuteScalar()!;
+            }
+        }).ConfigureAwait(false);
     }
 
-    public void Update(NoteVM n)
+    public void Update(NoteVM n) => UpdateAsync(n).GetAwaiter().GetResult();
+
+    public async Task UpdateAsync(NoteVM n)
     {
         EnsureScopeRepoPath(n);
 
@@ -394,11 +587,14 @@ public sealed class Database
             using var remote = CreateRemoteClient();
             if (remote != null)
             {
-                var saved = remote.Update(n.Id, ToWrite(n, new DateTimeOffset(DateTime.SpecifyKind(n.ServerUpdatedUtc, DateTimeKind.Utc))));
+                var saved = await remote.UpdateAsync(
+                    n.Id,
+                    ToWrite(n, new DateTimeOffset(DateTime.SpecifyKind(n.ServerUpdatedUtc, DateTimeKind.Utc))))
+                    .ConfigureAwait(false);
                 n.MarkServerSaved(saved.UpdatedUtc.UtcDateTime);
             }
 
-            UpdateLocalCache(n);
+            await Task.Run(() => UpdateLocalCache(n)).ConfigureAwait(false);
             LastRemoteError = "";
         }
         catch (NoteConflictException)
@@ -407,7 +603,7 @@ public sealed class Database
         }
         catch (Exception ex)
         {
-            try { UpdateLocalCache(n); } catch { }
+            try { await Task.Run(() => UpdateLocalCache(n)).ConfigureAwait(false); } catch { }
             LastRemoteError = ex.Message;
             throw;
         }
@@ -467,24 +663,21 @@ public sealed class Database
         }
     }
 
-    public void Delete(long id, DateTime? expectedUpdatedUtc = null)
+    public void Delete(long id, DateTime? expectedUpdatedUtc = null) =>
+        DeleteAsync(id, expectedUpdatedUtc).GetAwaiter().GetResult();
+
+    public async Task DeleteAsync(long id, DateTime? expectedUpdatedUtc = null)
     {
         using var remote = CreateRemoteClient();
         if (remote != null)
         {
             if (expectedUpdatedUtc is null)
                 throw new InvalidOperationException("The server version of this note is unknown. Refresh notes before deleting.");
-            remote.Delete(id, expectedUpdatedUtc.Value);
+            await remote.DeleteAsync(id, expectedUpdatedUtc.Value).ConfigureAwait(false);
             LastRemoteError = "";
         }
 
-        lock (_lock)
-        {
-            using var cmd = _c.CreateCommand();
-            cmd.CommandText = "DELETE FROM notes WHERE id=$id";
-            cmd.Parameters.AddWithValue("$id", id);
-            cmd.ExecuteNonQuery();
-        }
+        await Task.Run(() => DeleteLocalOnly(id)).ConfigureAwait(false);
     }
 
     public List<NoteVM> LoadLocalNotes()
@@ -589,16 +782,21 @@ public sealed class Database
     public void DeleteCustomTab(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
+        var trimmed = name.Trim();
+        var oldEncoded = EncodeRepoPathForScope(_scope, trimmed);
+        var generalRepo = EncodeRepoPathForScope(_scope, "");
         lock (_lock)
         {
             using var cmd = _c.CreateCommand();
             cmd.CommandText = "DELETE FROM custom_tabs WHERE LOWER(name)=LOWER($n);";
-            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$n", trimmed);
             cmd.ExecuteNonQuery();
 
             using var updateCmd = _c.CreateCommand();
-            updateCmd.CommandText = "UPDATE notes SET repo_path='' WHERE LOWER(repo_path)=LOWER($n);";
-            updateCmd.Parameters.AddWithValue("$n", name.Trim());
+            updateCmd.CommandText = "UPDATE notes SET repo_path=$gen WHERE LOWER(COALESCE(repo_path,''))=LOWER($oldEncoded) OR LOWER(COALESCE(repo_path,''))=LOWER($old);";
+            updateCmd.Parameters.AddWithValue("$gen", string.IsNullOrEmpty(generalRepo) ? DBNull.Value : generalRepo);
+            updateCmd.Parameters.AddWithValue("$oldEncoded", oldEncoded);
+            updateCmd.Parameters.AddWithValue("$old", trimmed);
             updateCmd.ExecuteNonQuery();
         }
     }
@@ -606,18 +804,23 @@ public sealed class Database
     public void RenameCustomTab(string oldName, string newName)
     {
         if (string.IsNullOrWhiteSpace(oldName) || string.IsNullOrWhiteSpace(newName)) return;
+        var trimmedOld = oldName.Trim();
+        var trimmedNew = newName.Trim();
+        var oldEncoded = EncodeRepoPathForScope(_scope, trimmedOld);
+        var newEncoded = EncodeRepoPathForScope(_scope, trimmedNew);
         lock (_lock)
         {
             using var cmd = _c.CreateCommand();
             cmd.CommandText = "UPDATE custom_tabs SET name=$new WHERE LOWER(name)=LOWER($old);";
-            cmd.Parameters.AddWithValue("$new", newName.Trim());
-            cmd.Parameters.AddWithValue("$old", oldName.Trim());
+            cmd.Parameters.AddWithValue("$new", trimmedNew);
+            cmd.Parameters.AddWithValue("$old", trimmedOld);
             cmd.ExecuteNonQuery();
 
             using var updateCmd = _c.CreateCommand();
-            updateCmd.CommandText = "UPDATE notes SET repo_path=$new WHERE LOWER(repo_path)=LOWER($old);";
-            updateCmd.Parameters.AddWithValue("$new", newName.Trim());
-            updateCmd.Parameters.AddWithValue("$old", oldName.Trim());
+            updateCmd.CommandText = "UPDATE notes SET repo_path=$newEncoded WHERE LOWER(COALESCE(repo_path,''))=LOWER($oldEncoded) OR LOWER(COALESCE(repo_path,''))=LOWER($old);";
+            updateCmd.Parameters.AddWithValue("$newEncoded", newEncoded);
+            updateCmd.Parameters.AddWithValue("$oldEncoded", oldEncoded);
+            updateCmd.Parameters.AddWithValue("$old", trimmedOld);
             updateCmd.ExecuteNonQuery();
         }
     }
@@ -883,34 +1086,49 @@ public sealed class Database
         using var remote = CreateRemoteClient()
             ?? throw new InvalidOperationException("Configure the xServer notes API in Settings before importing a backup.");
         var imported = remote.Import(notes);
-        var configuredUrl = GetSetting("notes_api_url").Trim();
+        var configuredUrl = GetConfiguredApiUrl();
         var serverNotes = remote.GetNotes();
         var refreshed = serverNotes.Select(n => NoteVM.FromDb(
             n.Id, n.RepoPath ?? "", n.Title ?? "", n.Body ?? "",
             n.CreatedUtc.UtcDateTime, n.UpdatedUtc.UtcDateTime)).ToList();
         ReplaceLocalNotes(refreshed);
         SetSetting("notes_api_initialized_for", configuredUrl);
+        SetSetting("sync_revision", "0");
+        _lastSyncRevision = 0;
         LastRemoteError = "";
         return imported;
     }
 
-    public void PublishRepositories(IReadOnlyCollection<string> repositoryPaths)
+    public void PublishRepositories(IReadOnlyCollection<string> repositoryPaths) =>
+        PublishRepositoriesAsync(repositoryPaths).GetAwaiter().GetResult();
+
+    public async Task PublishRepositoriesAsync(IReadOnlyCollection<string> repositoryPaths)
     {
         using var remote = CreateRemoteClient();
         if (remote is null) return;
-        remote.PublishRepositories(repositoryPaths);
+
+        var signature = string.Join("\n", repositoryPaths.Where(p => !string.IsNullOrWhiteSpace(p)));
+        var previousSignature = GetSetting("last_published_repos");
+        if (string.Equals(signature, previousSignature, StringComparison.Ordinal))
+        {
+            LastRemoteError = "";
+            return;
+        }
+
+        await remote.PublishRepositoriesAsync(repositoryPaths).ConfigureAwait(false);
+        SetSetting("last_published_repos", signature);
         LastRemoteError = "";
     }
 
     private NotesApiClient? CreateRemoteClient()
     {
         if (!_remoteEnabled) return null;
-        var url = GetSetting("notes_api_url").Trim();
+        var url = GetConfiguredApiUrl();
         if (url.Length == 0) return null;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             throw new InvalidOperationException("The central notes API URL must be a valid HTTP or HTTPS URL.");
 
-        var key = GetSecret("notes_api_key");
+        var key = GetConfiguredApiKey();
         if (key.Length == 0)
             throw new InvalidOperationException("The central notes API key is missing. Open Settings and enter it.");
         return new NotesApiClient(url, key);

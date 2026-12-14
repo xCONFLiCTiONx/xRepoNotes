@@ -306,8 +306,10 @@ public partial class SettingsWindow : Window
         _clearNotesApiKey = true;
     }
 
-    private void TestNotesApi_Click(object sender, RoutedEventArgs e)
+    private async void TestNotesApi_Click(object sender, RoutedEventArgs e)
     {
+        var btn = sender as Button;
+        if (btn != null) btn.IsEnabled = false;
         try
         {
             var url = NotesApiUrlBox.Text.Trim();
@@ -319,12 +321,16 @@ public partial class SettingsWindow : Window
             }
 
             using var client = new NotesApiClient(url, key);
-            var notes = client.GetNotes();
+            var notes = await client.GetNotesAsync();
             DarkDialog.Show(this, "Database connection successful", $"Connected to the central database. {notes.Count} notes found.");
         }
         catch (Exception ex)
         {
             DarkDialog.Show(this, "Database connection failed", ex.Message);
+        }
+        finally
+        {
+            if (btn != null) btn.IsEnabled = true;
         }
     }
 
@@ -447,7 +453,10 @@ public partial class SettingsWindow : Window
         _db.SetSetting("root", root);
         var notesApiUrl = NotesApiUrlBox.Text.Trim();
         if (!string.Equals(_db.GetSetting("notes_api_url").Trim(), notesApiUrl, StringComparison.OrdinalIgnoreCase))
+        {
             _db.SetSetting("notes_api_initialized_for", "");
+            _db.SetSetting("sync_revision", "0");
+        }
         _db.SetSetting("notes_api_url", notesApiUrl);
         if (_clearNotesApiKey && string.IsNullOrWhiteSpace(NotesApiKeyBox.Password))
             _db.SetSecret("notes_api_key", "");

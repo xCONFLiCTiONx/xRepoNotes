@@ -30,25 +30,47 @@ class ProjectsNotebookStore(context: Context) : SQLiteOpenHelper(
         db.rawQuery("SELECT payload FROM projects_notebook WHERE id = 1", null).use { cursor ->
             if (cursor.moveToFirst()) {
                 return try {
-                    JSONObject(cursor.getString(0)).toNotebook()
+                    JSONObject(cursor.getString(0)).toNotebook().asNormalizedProjects()
                 } catch (_: Exception) {
-                    Notebook(title = "Projects Notebook")
+                    Notebook(title = "Projects Notebook").asNormalizedProjects()
                 }
             }
         }
-        return Notebook(title = "Projects Notebook").also(::save)
+        return Notebook(title = "Projects Notebook").asNormalizedProjects().also(::save)
     }
 
     fun save(notebook: Notebook) {
         val values = ContentValues().apply {
             put("id", 1)
-            put("payload", notebook.copy(title = "Projects Notebook").toJson().toString())
+            put("payload", notebook.asNormalizedProjects().toJson().toString())
         }
         writableDatabase.insertWithOnConflict(
             "projects_notebook",
             null,
             values,
             SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    private fun Notebook.asNormalizedProjects(): Notebook {
+        val isGeneralSection: (NoteSection) -> Boolean = { sec ->
+            sec.id == "projects-general" ||
+                sec.repoPath.isBlank() ||
+                sec.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true) ||
+                sec.title.equals("General", true) ||
+                sec.title.equals("Projects Notebook", true)
+        }
+        val generalPages = sections.filter(isGeneralSection).flatMap { it.pages }.distinctBy { it.id }.ifEmpty { listOf(NotePage()) }
+        val generalSection = NoteSection(
+            id = "projects-general",
+            title = "General",
+            repoPath = PROJECTS_NOTEBOOK_REPO_PATH,
+            pages = generalPages
+        )
+        val repoSections = sections.filterNot(isGeneralSection)
+        return copy(
+            title = "Projects Notebook",
+            sections = listOf(generalSection) + repoSections
         )
     }
 
@@ -83,7 +105,7 @@ class ProjectsNotebookStore(context: Context) : SQLiteOpenHelper(
             id = optString("id").ifBlank { UUID.randomUUID().toString() },
             title = "Projects Notebook",
             sections = (0 until sectionArray.length()).map { sectionArray.getJSONObject(it).toSection() }
-                .ifEmpty { listOf(NoteSection(title = "General", repoPath = PROJECTS_NOTEBOOK_REPO_PATH)) }
+                .ifEmpty { listOf(NoteSection(id = "projects-general", title = "General", repoPath = PROJECTS_NOTEBOOK_REPO_PATH)) }
         )
     }
 

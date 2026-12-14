@@ -98,7 +98,9 @@ object NotesSyncEngine {
             val activeLocalNotes = localNotes.filterNot { it.isDeleted }
             if (remoteNotes.isEmpty() && activeLocalNotes.any { it.pcId > 0L })
                 throw IOException("The xServer database returned no notes even though this device has previously synced notes. Local data was kept; refusing to upload or replace it automatically.")
-            remoteNotes = getRemoteNotes(serverUrl, apiKey)
+            if (deletedNotes.isNotEmpty()) {
+                remoteNotes = getRemoteNotes(serverUrl, apiKey)
+            }
             val matchedLocalIds = mutableSetOf<Long>()
             var conflictCount = 0
 
@@ -141,8 +143,21 @@ object NotesSyncEngine {
                     lastSyncedBody = savedRemote.body,
                     isDirty = false
                 )
-                if (local != null) database.updateNote(synced.copy(id = local.id))
-                else database.insertNote(synced)
+                if (local != null) {
+                    val changedLocally = local.pcId != synced.pcId ||
+                        local.clientId != synced.clientId ||
+                        local.repoPath != synced.repoPath ||
+                        local.title != synced.title ||
+                        local.body != synced.body ||
+                        local.updatedUtc != synced.updatedUtc ||
+                        local.lastSyncedBody != synced.lastSyncedBody ||
+                        local.isDirty != synced.isDirty
+                    if (changedLocally) {
+                        database.updateNote(synced.copy(id = local.id))
+                    }
+                } else {
+                    database.insertNote(synced)
+                }
             }
 
             // Upload local-only notes. The server assigns the authoritative ID.

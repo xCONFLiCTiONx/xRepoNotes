@@ -54,12 +54,13 @@ public partial class MainWindow : Window
     private readonly HashSet<NoteVM> _dirty = [];
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
-    private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromSeconds(10) };
     private readonly DispatcherTimer _cardDragScrollTimer = new() { Interval = TimeSpan.FromMilliseconds(35) };
 
     private FlowDocumentScrollViewer? _dragCardViewer;
     private bool _isSelectingCardText;
     private bool _syncing;
+    private bool _flushing;
     private bool _reloadingRepos;
     private bool _syncErrorShown;
     private bool _hasSyncConflict;
@@ -120,7 +121,7 @@ public partial class MainWindow : Window
         // Populate base sidebar entries and tabs
         ApplyActiveScopeUi();
 
-        _saveTimer.Tick += (_, _) => FlushSaves();
+        _saveTimer.Tick += async (_, _) => await FlushSavesAsync();
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); UpdatePreview(); };
         _syncTimer.Tick += async (_, _) => await RefreshFromServerAsync();
         _cardDragScrollTimer.Tick += CardDragScrollTimer_Tick;
@@ -169,7 +170,7 @@ public partial class MainWindow : Window
         Closing += (_, e) =>
         {
             _syncTimer.Stop();
-            FlushSaves();
+            FlushSavesSync();
             if (_dirty.Count > 0)
             {
                 bool discard = DarkDialog.Show(
@@ -262,27 +263,25 @@ public partial class MainWindow : Window
         var key = _db.GetSecret("notes_api_key");
         foreach (var remoteDb in new[] { _projectsDb, _workDb, _vaultPersonalDb, _vaultProjectsDb, _vaultWorkDb })
         {
-            remoteDb.SetSetting("notes_api_url", url);
-            remoteDb.SetSecret("notes_api_key", key);
+            remoteDb.ConfigureRemote(url, key);
         }
         NoteImageStore.Configure(url, key);
     }
 
-    private async Task RefreshFromServerAsync()
+    private async Task RefreshFromServerAsync(bool forceFullSync = false)
     {
-        SyncRemoteDbSettings();
         var activeScope = _activeScope;
         var activeDb = DatabaseForScope(activeScope);
         var activeNotes = NotesForScope(activeScope);
 
-        if (!activeDb.IsRemoteConfigured || _syncing || _dirty.Count > 0 || _open != null || Keyboard.FocusedElement is TextBox || _isSelectingCardText)
+        if (!activeDb.IsRemoteConfigured || _syncing || _flushing || _dirty.Count > 0 || _open != null || Keyboard.FocusedElement is TextBox || _isSelectingCardText)
             return;
 
         _syncing = true;
         try
         {
             await NoteImageStore.UploadPendingImagesAsync();
-            var refreshed = await activeDb.LoadNotesAsync();
+            var sync = await activeDb.SyncDeltaAsync(forceFullSync);
             if (_dirty.Count > 0 || _open != null || Keyboard.FocusedElement is TextBox || _isSelectingCardText || _activeScope != activeScope)
                 return;
 
@@ -297,7 +296,8 @@ public partial class MainWindow : Window
             }
 
             _syncErrorShown = false;
-            MergeServerNotes(activeNotes, refreshed, activeScope);
+            if (sync.HasChanges && sync.Notes != null)
+                MergeServerNotes(activeNotes, sync.Notes, activeScope);
         }
         catch (Exception ex)
         {
@@ -466,8 +466,27 @@ public partial class MainWindow : Window
                 if (_entries.Count == 0) RebuildEntries();
                 try
                 {
-                    _repos = await Task.Run(() => RepoScanner.Scan(root));
-                    DetectAndMigrateRenamedProjects();
+                    var missingPaths = _projectsNotes.Select(n => n.RepoPath)
+                        .Where(p => p.Length > 0 && !Directory.Exists(p))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    var (scannedRepos, appliedMigrations, migratedProjects) = await Task.Run(() =>
+                    {
+                        var scanned = RepoScanner.Scan(root);
+                        var (applied, names) = DetectAndMigrateRenamedProjects(scanned, missingPaths);
+                        return (scanned, applied, names);
+                    });
+                    _repos = scannedRepos;
+                    foreach (var (oldPath, newPath) in appliedMigrations)
+                    {
+                        foreach (var note in _projectsNotes.Where(n => string.Equals(n.RepoPath, oldPath, StringComparison.OrdinalIgnoreCase)))
+                            note.RepoPath = newPath;
+                    }
+                    if (migratedProjects.Count > 0)
+                    {
+                        var msg = string.Join("\n", migratedProjects.Select(m => $" • '{m.OldName}' → '{m.NewName}'"));
+                        DarkDialog.Show(this, "Renamed projects detected", $"The following renamed projects were detected and their notes were automatically migrated:\n\n{msg}");
+                    }
                 }
                 finally { ScanBar.Visibility = Visibility.Collapsed; }
             }
@@ -478,7 +497,7 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    await Task.Run(() => _db.PublishRepositories(_repos));
+                    await _db.PublishRepositoriesAsync(_repos);
                 }
                 catch (Exception ex)
                 {
@@ -493,12 +512,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DetectAndMigrateRenamedProjects()
+    private (List<(string OldPath, string NewPath)> Applied, List<(string OldName, string NewName)> Names) DetectAndMigrateRenamedProjects(
+        List<string> repos,
+        List<string> missingNotePaths)
     {
         var knownFingerprints = _db.GetAllFingerprints();
+        var appliedMigrations = new List<(string OldPath, string NewPath)>();
         var migratedProjects = new List<(string OldName, string NewName)>();
 
-        foreach (var r in _repos)
+        foreach (var r in repos)
         {
             var currentFp = ProjectFingerprint.Compute(r);
             if (string.IsNullOrEmpty(currentFp)) continue;
@@ -522,10 +544,6 @@ public partial class MainWindow : Window
 
             if (matchedOldPath == null)
             {
-                var missingNotePaths = _projectsNotes.Select(n => n.RepoPath)
-                    .Where(p => p.Length > 0 && !Directory.Exists(p))
-                    .Distinct(StringComparer.OrdinalIgnoreCase);
-
                 foreach (var missingPath in missingNotePaths)
                 {
                     var missingFp = ProjectFingerprint.Compute(missingPath);
@@ -542,10 +560,7 @@ public partial class MainWindow : Window
                 bool migrated = _projectsDb.MigrateProjectNotes(matchedOldPath, r);
                 if (migrated)
                 {
-                    foreach (var note in _projectsNotes.Where(n => string.Equals(n.RepoPath, matchedOldPath, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        note.RepoPath = r;
-                    }
+                    appliedMigrations.Add((matchedOldPath, r));
                     migratedProjects.Add((Path.GetFileName(matchedOldPath.TrimEnd('\\', '/')), Path.GetFileName(r.TrimEnd('\\', '/'))));
                 }
             }
@@ -553,11 +568,7 @@ public partial class MainWindow : Window
             _db.SaveFingerprint(r, currentFp);
         }
 
-        if (migratedProjects.Count > 0)
-        {
-            var msg = string.Join("\n", migratedProjects.Select(m => $" • '{m.OldName}' → '{m.NewName}'"));
-            DarkDialog.Show(this, "Renamed projects detected", $"The following renamed projects were detected and their notes were automatically migrated:\n\n{msg}");
-        }
+        return (appliedMigrations, migratedProjects);
     }
 
     private void RebuildEntries()
@@ -627,7 +638,14 @@ public partial class MainWindow : Window
     private void Recount()
     {
         foreach (var e in _entries)
-            e.Count = e.Key == null ? _projectsNotes.Count : _projectsNotes.Count(n => string.Equals(n.RepoPath, e.Key, StringComparison.OrdinalIgnoreCase));
+        {
+            if (e.Key == null)
+                e.Count = _projectsNotes.Count;
+            else if (e.Key == "")
+                e.Count = _projectsNotes.Count(n => string.IsNullOrEmpty(n.RepoPath) || Database.IsSpecialScopeRepoPath(n.RepoPath) || string.Equals(n.RepoPath, "General", StringComparison.OrdinalIgnoreCase));
+            else
+                e.Count = _projectsNotes.Count(n => string.Equals(n.RepoPath, e.Key, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     // ---------- custom tabs sidebar ----------
@@ -653,9 +671,12 @@ public partial class MainWindow : Window
             }
 
             var known = new HashSet<string>(customTabs, StringComparer.OrdinalIgnoreCase);
-            foreach (var repo in activeNotes.Select(n => n.RepoPath).Where(p => !string.IsNullOrEmpty(p) && !known.Contains(p) && !Database.IsSpecialScopeRepoPath(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var tab in activeNotes
+                .Select(n => Database.GetTabNameForScope(_activeScope, n.RepoPath))
+                .Where(t => !string.IsNullOrEmpty(t) && !known.Contains(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                _tabEntries.Add(new SidebarEntry { Key = repo, Display = repo, Dot = RepoColors.For(repo).accent, IsDefaultTab = string.Equals(defaultTabKey, repo, StringComparison.OrdinalIgnoreCase) });
+                _tabEntries.Add(new SidebarEntry { Key = tab, Display = tab, Dot = RepoColors.For(tab).accent, IsDefaultTab = string.Equals(defaultTabKey, tab, StringComparison.OrdinalIgnoreCase) });
             }
 
             RecountTabs();
@@ -690,6 +711,7 @@ public partial class MainWindow : Window
     private void RecountTabs()
     {
         var activeNotes = ActiveNotes;
+        var scope = _activeScope;
         foreach (var e in _tabEntries)
         {
             if (e.Key == null)
@@ -698,11 +720,11 @@ public partial class MainWindow : Window
             }
             else if (e.Key == "")
             {
-                e.Count = activeNotes.Count(n => string.IsNullOrEmpty(n.RepoPath) || Database.IsSpecialScopeRepoPath(n.RepoPath) || string.Equals(n.RepoPath, "General", StringComparison.OrdinalIgnoreCase));
+                e.Count = activeNotes.Count(n => Database.GetTabNameForScope(scope, n.RepoPath) == "");
             }
             else
             {
-                e.Count = activeNotes.Count(n => string.Equals(n.RepoPath, e.Key, StringComparison.OrdinalIgnoreCase));
+                e.Count = activeNotes.Count(n => string.Equals(Database.GetTabNameForScope(scope, n.RepoPath), e.Key, StringComparison.OrdinalIgnoreCase));
             }
         }
     }
@@ -748,7 +770,7 @@ public partial class MainWindow : Window
         RebuildTabEntries();
     }
 
-    private void RenameTab_Click(object sender, RoutedEventArgs e)
+    private async void RenameTab_Click(object sender, RoutedEventArgs e)
     {
         if (TabList.SelectedItem is not SidebarEntry entry || entry.Key == null || entry.Key == "")
         {
@@ -760,12 +782,20 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(newName) || string.Equals(newName, entry.Display, StringComparison.OrdinalIgnoreCase))
             return;
 
-        ActiveDatabase.RenameCustomTab(entry.Display, newName);
-        _selTabKey = newName;
+        var trimmedNew = newName.Trim();
+        var scope = _activeScope;
+        ActiveDatabase.RenameCustomTab(entry.Display, trimmedNew);
+        var encodedNew = Database.EncodeRepoPathForScope(scope, trimmedNew);
+        foreach (var note in ActiveNotes.Where(n => string.Equals(Database.GetTabNameForScope(scope, n.RepoPath), entry.Display, StringComparison.OrdinalIgnoreCase)))
+        {
+            note.RepoPath = encodedNew;
+        }
+        _selTabKey = trimmedNew;
         RebuildTabEntries();
+        await FlushSavesAsync();
     }
 
-    private void DeleteTab_Click(object sender, RoutedEventArgs e)
+    private async void DeleteTab_Click(object sender, RoutedEventArgs e)
     {
         if (TabList.SelectedItem is not SidebarEntry entry || entry.Key == null || entry.Key == "")
         {
@@ -776,14 +806,17 @@ public partial class MainWindow : Window
         if (!DarkDialog.Show(this, "Delete Tab?", $"Are you sure you want to delete tab '{entry.Display}'?\n\nNotes in this tab will be moved to 'General'.", "Delete", "Cancel"))
             return;
 
+        var scope = _activeScope;
         ActiveDatabase.DeleteCustomTab(entry.Display);
-        foreach (var note in ActiveNotes.Where(n => string.Equals(n.RepoPath, entry.Display, StringComparison.OrdinalIgnoreCase)))
+        var generalRepo = Database.EncodeRepoPathForScope(scope, "");
+        foreach (var note in ActiveNotes.Where(n => string.Equals(Database.GetTabNameForScope(scope, n.RepoPath), entry.Display, StringComparison.OrdinalIgnoreCase)))
         {
-            note.RepoPath = "";
+            note.RepoPath = generalRepo;
         }
 
         _selTabKey = "";
         RebuildTabEntries();
+        await FlushSavesAsync();
     }
 
     private void SetDefaultTab_Click(object sender, RoutedEventArgs e)
@@ -956,7 +989,7 @@ public partial class MainWindow : Window
         var n = (NoteVM)o;
         var q = SearchBox.Text.Trim();
 
-        if ((_activeScope == NoteScope.Projects || _activeScope == NoteScope.VaultProjects) && !string.IsNullOrEmpty(_selKey))
+        if ((_activeScope == NoteScope.Projects || _activeScope == NoteScope.VaultProjects) && _selKey != null)
         {
             if (_selKey == "")
             {
@@ -973,16 +1006,16 @@ public partial class MainWindow : Window
         }
         else if ((_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work || _activeScope == NoteScope.VaultPersonal || _activeScope == NoteScope.VaultWork) && _selTabKey != null)
         {
+            var noteTab = Database.GetTabNameForScope(_activeScope, n.RepoPath);
             if (_selTabKey == "")
             {
-                bool isGeneral = string.IsNullOrEmpty(n.RepoPath) || Database.IsSpecialScopeRepoPath(n.RepoPath) || string.Equals(n.RepoPath, "General", StringComparison.OrdinalIgnoreCase);
-                if (!isGeneral) return false;
+                if (noteTab != "") return false;
             }
             else
             {
-                bool isMatch = string.Equals(n.RepoPath, _selTabKey, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(n.RepoLabel, _selTabKey, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(Path.GetFileName(n.RepoPath.TrimEnd('\\', '/')), _selTabKey, StringComparison.OrdinalIgnoreCase);
+                bool isMatch = string.Equals(noteTab, _selTabKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n.RepoPath, _selTabKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n.RepoLabel, _selTabKey, StringComparison.OrdinalIgnoreCase);
                 if (!isMatch) return false;
             }
         }
@@ -1013,11 +1046,10 @@ public partial class MainWindow : Window
         _saveTimer.Start();
     }
 
-    private void FlushSaves()
+    private void FlushSavesSync()
     {
         _saveTimer.Stop();
-        if (_db == null) return;
-        bool savedAny = false;
+        if (_db == null || _dirty.Count == 0) return;
         try
         {
             foreach (var n in _dirty.ToList())
@@ -1026,20 +1058,20 @@ public partial class MainWindow : Window
                 if (n.Id <= 0)
                 {
                     if (string.IsNullOrWhiteSpace(n.Title) && string.IsNullOrWhiteSpace(n.Body))
+                    {
+                        _dirty.Remove(n);
                         continue;
+                    }
                     n.Id = db.Insert(n);
-                    savedAny = true;
+                    _dirty.Remove(n);
                     continue;
                 }
                 db.Update(n);
-                savedAny = true;
+                _dirty.Remove(n);
             }
-            _dirty.Clear();
             _hasSyncConflict = false;
             Recount();
             RecountTabs();
-            if (savedAny && ActiveDatabase.IsRemoteConfigured)
-                _ = RefreshFromServerAsync();
         }
         catch (Exception ex)
         {
@@ -1048,11 +1080,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task FlushSavesAsync()
+    {
+        _saveTimer.Stop();
+        if (_db == null || _dirty.Count == 0 || _flushing) return;
+        _flushing = true;
+        try
+        {
+            foreach (var n in _dirty.ToList())
+            {
+                var db = DatabaseForScope(ScopeForNote(n));
+                if (n.Id <= 0)
+                {
+                    if (string.IsNullOrWhiteSpace(n.Title) && string.IsNullOrWhiteSpace(n.Body))
+                    {
+                        _dirty.Remove(n);
+                        continue;
+                    }
+                    n.Id = await db.InsertAsync(n);
+                    _dirty.Remove(n);
+                    continue;
+                }
+                await db.UpdateAsync(n);
+                _dirty.Remove(n);
+            }
+            _hasSyncConflict = false;
+            Recount();
+            RecountTabs();
+        }
+        catch (Exception ex)
+        {
+            _hasSyncConflict = ex is NoteConflictException;
+            DarkDialog.Show(this, "Could not save note", ex.Message);
+        }
+        finally
+        {
+            _flushing = false;
+        }
+    }
+
     // ---------- notes ----------
     private async void ManualSync_Click(object sender, RoutedEventArgs e)
     {
         if (_syncing) return;
-        SyncRemoteDbSettings();
         var activeDb = ActiveDatabase;
         if (!activeDb.IsRemoteConfigured)
         {
@@ -1060,7 +1130,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        FlushSaves();
+        await FlushSavesAsync();
         if (_dirty.Count > 0)
         {
             DarkDialog.Show(this, "Sync unavailable", "Resolve the pending note save before syncing.");
@@ -1073,7 +1143,7 @@ public partial class MainWindow : Window
         SyncButton.Content = "Syncing…";
         try
         {
-            await RefreshFromServerAsync();
+            await RefreshFromServerAsync(forceFullSync: true);
         }
         finally
         {
@@ -1082,13 +1152,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Personal, forceResetTab: true);
+    private async void PersonalMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.Personal, forceResetTab: true);
 
-    private void ProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Projects, forceResetTab: true);
+    private async void ProjectsMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.Projects, forceResetTab: true);
 
-    private void WorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.Work, forceResetTab: true);
+    private async void WorkMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.Work, forceResetTab: true);
 
-    private void VaultMode_Click(object sender, RoutedEventArgs e)
+    private async void VaultMode_Click(object sender, RoutedEventArgs e)
     {
         if (_isVaultMode) return;
         _lastNonVaultScope = _activeScope;
@@ -1098,20 +1168,20 @@ public partial class MainWindow : Window
             NoteScope.Projects => NoteScope.VaultProjects,
             _ => NoteScope.VaultPersonal
         };
-        SwitchScope(vaultTarget, forceResetTab: true);
+        await SwitchScopeAsync(vaultTarget, forceResetTab: true);
     }
 
-    private void VaultPersonalMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultPersonal, forceResetTab: true);
+    private async void VaultPersonalMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultPersonal, forceResetTab: true);
 
-    private void VaultProjectsMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultProjects, forceResetTab: true);
+    private async void VaultProjectsMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultProjects, forceResetTab: true);
 
-    private void VaultWorkMode_Click(object sender, RoutedEventArgs e) => SwitchScope(NoteScope.VaultWork, forceResetTab: true);
+    private async void VaultWorkMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultWork, forceResetTab: true);
 
-    private void SwitchScope(NoteScope targetScope, bool forceResetTab = false)
+    private async Task SwitchScopeAsync(NoteScope targetScope, bool forceResetTab = false)
     {
         if (_activeScope == targetScope && !forceResetTab) return;
         if (_open != null) CloseEditor();
-        FlushSaves();
+        await FlushSavesAsync();
         if (_dirty.Count > 0)
         {
             DarkDialog.Show(this, "Switch unavailable", "Resolve the pending note save before switching views.");
@@ -1252,7 +1322,7 @@ public partial class MainWindow : Window
         if (_activeScope == NoteScope.Projects)
             defaultRepo = _selKey ?? Database.DefaultRepoPathFor(_activeScope);
         else if (_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work)
-            defaultRepo = _selTabKey ?? "";
+            defaultRepo = Database.EncodeRepoPathForScope(_activeScope, _selTabKey);
         else
             defaultRepo = Database.DefaultRepoPathFor(_activeScope);
 
@@ -1416,7 +1486,7 @@ public partial class MainWindow : Window
 
     private void CancelAi_Click(object sender, RoutedEventArgs e) => NoteOf(sender)?.AiCts?.Cancel();
 
-    private void Delete_Click(object sender, RoutedEventArgs e)
+    private async void Delete_Click(object sender, RoutedEventArgs e)
     {
         if (NoteOf(sender) is not { } n) return;
         bool hasContent = n.Title.Length > 0 || n.Body.Trim().Length > 0;
@@ -1429,15 +1499,13 @@ public partial class MainWindow : Window
         try
         {
             if (n.Id > 0)
-                ActiveDatabase.Delete(n.Id, n.ServerUpdatedUtc);
+                await ActiveDatabase.DeleteAsync(n.Id, n.ServerUpdatedUtc);
             ActiveNotes.Remove(n);
 
             if (_activeScope == NoteScope.Projects) Recount();
             else if (_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work) RecountTabs();
 
             RefreshView();
-            if (n.Id > 0 && ActiveDatabase.IsRemoteConfigured)
-                _ = RefreshFromServerAsync();
         }
         catch (Exception ex)
         {
@@ -1476,7 +1544,7 @@ public partial class MainWindow : Window
         RepoCombo.Visibility = Visibility.Visible;
         EditorRoot.Visibility = Visibility.Collapsed;
         DashboardRoot.Visibility = Visibility.Visible;
-        FlushSaves();
+        _ = FlushSavesAsync();
         RefreshView();
     }
 
@@ -1572,7 +1640,7 @@ public partial class MainWindow : Window
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
         if (_db == null) return;
-        FlushSaves();
+        await FlushSavesAsync();
 
         var w = new SettingsWindow(_db) { Owner = this };
         if (w.ShowDialog() == true)
@@ -1581,11 +1649,12 @@ public partial class MainWindow : Window
             await ReloadReposAsync();
             if (_open == null && _dirty.Count > 0 && !_hasSyncConflict)
             {
-                var refreshed = await ActiveDatabase.LoadNotesAsync();
+                var sync = await ActiveDatabase.SyncDeltaAsync(forceFullSync: true);
                 if (string.IsNullOrWhiteSpace(ActiveDatabase.LastRemoteError))
                 {
                     _dirty.Clear();
-                    MergeServerNotes(ActiveNotes, refreshed, _activeScope);
+                    if (sync.HasChanges && sync.Notes != null)
+                        MergeServerNotes(ActiveNotes, sync.Notes, _activeScope);
                 }
                 else
                 {
@@ -1594,7 +1663,7 @@ public partial class MainWindow : Window
             }
             else if (_open == null && _dirty.Count == 0)
             {
-                await RefreshFromServerAsync();
+                await RefreshFromServerAsync(forceFullSync: true);
             }
         }
     }
@@ -1780,11 +1849,12 @@ public partial class MainWindow : Window
         var tabs = db.GetCustomTabs();
         var known = new HashSet<string>(tabs, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var repo in notes.Select(n => n.RepoPath)
-                     .Where(p => !string.IsNullOrEmpty(p) && !known.Contains(p) && !Database.IsSpecialScopeRepoPath(p))
+        foreach (var tab in notes
+                     .Select(n => Database.GetTabNameForScope(scope, n.RepoPath))
+                     .Where(t => !string.IsNullOrEmpty(t) && !known.Contains(t))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            tabs.Add(repo);
+            tabs.Add(tab);
         }
         return tabs;
     }
@@ -1829,7 +1899,7 @@ public partial class MainWindow : Window
                 _ => "Personal Notebook"
             };
             var restoreItem = new MenuItem { Header = $"↩ Restore to {restoreScopeName}" };
-            restoreItem.Click += (_, _) => MoveNoteToScope(note, restoreTargetScope);
+            restoreItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, restoreTargetScope);
             menu.Items.Add(restoreItem);
             menu.Items.Add(new Separator());
         }
@@ -1844,10 +1914,10 @@ public partial class MainWindow : Window
         var projectsMenu = new MenuItem { Header = "📁 Projects Notebook" };
         var projectsAllItem = new MenuItem
         {
-            Header = "All notes",
-            IsEnabled = !(currentScope == NoteScope.Projects && string.IsNullOrEmpty(note.RepoPath))
+            Header = "General",
+            IsEnabled = !(currentScope == NoteScope.Projects && (string.IsNullOrEmpty(note.RepoPath) || string.Equals(note.RepoPath, Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)))
         };
-        projectsAllItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.Projects, "");
+        projectsAllItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.Projects, "");
         projectsMenu.Items.Add(projectsAllItem);
 
         if (_repos.Count > 0)
@@ -1861,7 +1931,7 @@ public partial class MainWindow : Window
                     Header = repoName,
                     IsEnabled = !(currentScope == NoteScope.Projects && string.Equals(note.RepoPath, repoPath, StringComparison.OrdinalIgnoreCase))
                 };
-                repoItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.Projects, repoPath);
+                repoItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.Projects, repoPath);
                 projectsMenu.Items.Add(repoItem);
             }
         }
@@ -1877,15 +1947,15 @@ public partial class MainWindow : Window
 
         // 4. Vault options
         var vaultPersonalItem = new MenuItem { Header = "🔒 Vault — Personal", IsEnabled = currentScope != NoteScope.VaultPersonal };
-        vaultPersonalItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.VaultPersonal);
+        vaultPersonalItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultPersonal);
         menu.Items.Add(vaultPersonalItem);
 
         var vaultProjectsItem = new MenuItem { Header = "🔒 Vault — Projects", IsEnabled = currentScope != NoteScope.VaultProjects };
-        vaultProjectsItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.VaultProjects);
+        vaultProjectsItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultProjects);
         menu.Items.Add(vaultProjectsItem);
 
         var vaultWorkItem = new MenuItem { Header = "🔒 Vault — Work", IsEnabled = currentScope != NoteScope.VaultWork };
-        vaultWorkItem.Click += (_, _) => MoveNoteToScope(note, NoteScope.VaultWork);
+        vaultWorkItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultWork);
         menu.Items.Add(vaultWorkItem);
 
         return menu;
@@ -1894,13 +1964,14 @@ public partial class MainWindow : Window
     private void AddTabSubmenuItems(MenuItem parentMenu, NoteVM note, NoteScope targetScope, List<string> customTabs)
     {
         var currentScope = ScopeForNote(note);
+        var currentTab = Database.GetTabNameForScope(currentScope, note.RepoPath);
 
         var generalItem = new MenuItem
         {
             Header = "General",
-            IsEnabled = !(currentScope == targetScope && (string.IsNullOrEmpty(note.RepoPath) || string.Equals(note.RepoPath, "General", StringComparison.OrdinalIgnoreCase)))
+            IsEnabled = !(currentScope == targetScope && currentTab == "")
         };
-        generalItem.Click += (_, _) => MoveNoteToScope(note, targetScope, "");
+        generalItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, targetScope, "");
         parentMenu.Items.Add(generalItem);
 
         if (customTabs.Count > 0)
@@ -1911,23 +1982,23 @@ public partial class MainWindow : Window
                 var tabItem = new MenuItem
                 {
                     Header = tab,
-                    IsEnabled = !(currentScope == targetScope && string.Equals(note.RepoPath, tab, StringComparison.OrdinalIgnoreCase))
+                    IsEnabled = !(currentScope == targetScope && string.Equals(currentTab, tab, StringComparison.OrdinalIgnoreCase))
                 };
-                tabItem.Click += (_, _) => MoveNoteToScope(note, targetScope, tab);
+                tabItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, targetScope, tab);
                 parentMenu.Items.Add(tabItem);
             }
         }
 
         parentMenu.Items.Add(new Separator());
         var newTabItem = new MenuItem { Header = "＋ Create new tab…" };
-        newTabItem.Click += (_, _) =>
+        newTabItem.Click += async (_, _) =>
         {
             var newTabName = DarkInputDialog.Show(this, "New Tab", $"Enter name for new tab in {parentMenu.Header}:");
             if (!string.IsNullOrWhiteSpace(newTabName))
             {
                 var targetDb = DatabaseForScope(targetScope);
                 targetDb.AddCustomTab(newTabName);
-                MoveNoteToScope(note, targetScope, newTabName);
+                await MoveNoteToScopeAsync(note, targetScope, newTabName);
             }
         };
         parentMenu.Items.Add(newTabItem);
@@ -1945,10 +2016,10 @@ public partial class MainWindow : Window
             ShowMoveMenu(target ?? this, note);
     }
 
-    private void MoveToProjects_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.Projects);
-    private void MoveToVaultPersonal_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultPersonal);
-    private void MoveToVaultProjects_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultProjects);
-    private void MoveToVaultWork_Click(object sender, RoutedEventArgs e) => TriggerMoveFromMenuItem(sender, NoteScope.VaultWork);
+    private async void MoveToProjects_Click(object sender, RoutedEventArgs e) => await TriggerMoveFromMenuItemAsync(sender, NoteScope.Projects);
+    private async void MoveToVaultPersonal_Click(object sender, RoutedEventArgs e) => await TriggerMoveFromMenuItemAsync(sender, NoteScope.VaultPersonal);
+    private async void MoveToVaultProjects_Click(object sender, RoutedEventArgs e) => await TriggerMoveFromMenuItemAsync(sender, NoteScope.VaultProjects);
+    private async void MoveToVaultWork_Click(object sender, RoutedEventArgs e) => await TriggerMoveFromMenuItemAsync(sender, NoteScope.VaultWork);
 
     private static ContextMenu? GetParentContextMenu(MenuItem menuItem)
     {
@@ -1976,7 +2047,7 @@ public partial class MainWindow : Window
         return (_open, sender as FrameworkElement);
     }
 
-    private void TriggerMoveFromMenuItem(object sender, NoteScope targetScope)
+    private async Task TriggerMoveFromMenuItemAsync(object sender, NoteScope targetScope)
     {
         var note = NoteOf(sender);
         if (note == null && sender is MenuItem mi)
@@ -1988,17 +2059,17 @@ public partial class MainWindow : Window
             }
         }
         note ??= _open;
-        if (note != null) MoveNoteToScope(note, targetScope);
+        if (note != null) await MoveNoteToScopeAsync(note, targetScope);
     }
 
-    private void MoveNoteToScope(NoteVM note, NoteScope targetScope, string? targetTab = null)
+    private async Task MoveNoteToScopeAsync(NoteVM note, NoteScope targetScope, string? targetTab = null)
     {
         note.IsEditingInline = false;
         var fromScope = ScopeForNote(note);
         bool isFromVault = fromScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
         bool isToVault = targetScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
 
-        FlushSaves();
+        await FlushSavesAsync();
         if (_dirty.Count > 0)
         {
             DarkDialog.Show(this, "Move unavailable", "Resolve the pending note save before moving this note.");
@@ -2026,11 +2097,13 @@ public partial class MainWindow : Window
         }
         else if (targetScope is NoteScope.Personal or NoteScope.Work)
         {
-            targetRepoPath = targetTab ?? "";
+            targetRepoPath = Database.EncodeRepoPathForScope(targetScope, targetTab);
         }
         else if (targetScope == NoteScope.Projects)
         {
-            targetRepoPath = targetTab ?? Database.DefaultRepoPathFor(targetScope);
+            targetRepoPath = string.IsNullOrWhiteSpace(targetTab)
+                ? Database.DefaultRepoPathFor(targetScope)
+                : targetTab;
         }
         else
         {
@@ -2045,9 +2118,12 @@ public partial class MainWindow : Window
             {
                 if (targetDb.IsRemoteConfigured)
                 {
-                    targetDb.Update(note);
-                    targetDb.UpsertLocalCache(note);
-                    if (fromScope != targetScope) sourceDb.DeleteLocalOnly(note.Id);
+                    await targetDb.UpdateAsync(note);
+                    await Task.Run(() =>
+                    {
+                        targetDb.UpsertLocalCache(note);
+                        if (fromScope != targetScope) sourceDb.DeleteLocalOnly(note.Id);
+                    });
                 }
                 else
                 {
@@ -2059,7 +2135,7 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        sourceDb.Update(note);
+                        await sourceDb.UpdateAsync(note);
                     }
                 }
             }

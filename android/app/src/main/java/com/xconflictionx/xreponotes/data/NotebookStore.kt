@@ -53,10 +53,17 @@ class NotebookStore(context: Context) {
             val oldSections = personal.flatMap { it.sections }
                 .filterNot { isVaultRepoPath(it.repoPath) || isVaultRepoPath(it.title) || isWorkRepoPath(it.repoPath) || isProjectsRepoPath(it.repoPath) }
             val generalSections = oldSections.filter {
-                it.repoPath.isBlank() || it.title.equals("General", true)
+                it.title.equals("General", true) || (it.title.isBlank() && it.repoPath.isBlank())
             }
             val customPersonalSections = oldSections.filterNot {
-                it.repoPath.isBlank() || it.title.equals("General", true)
+                it.title.equals("General", true) || (it.title.isBlank() && it.repoPath.isBlank())
+            }.map { sec ->
+                val tabTitle = sec.title.trim().ifBlank { sec.repoPath.trim() }
+                if (sec.repoPath.isBlank() && tabTitle.isNotBlank()) {
+                    sec.copy(title = tabTitle, repoPath = encodePersonalTabRepoPath(tabTitle))
+                } else {
+                    sec.copy(title = tabTitle)
+                }
             }
             val generalSection = if (generalSections.isNotEmpty()) {
                 generalSections.first().copy(

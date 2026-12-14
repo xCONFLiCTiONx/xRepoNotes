@@ -9,13 +9,39 @@ namespace RepoNotes.Services;
 internal sealed class NotesApiClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly HttpClient _http;
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        AutomaticDecompression = DecompressionMethods.All
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(20)
+    };
+
+    private readonly Uri _baseUri;
+    private readonly string _apiKey;
 
     public NotesApiClient(string baseUrl, string apiKey)
     {
-        _http = new HttpClient { BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(20) };
-        _http.DefaultRequestHeaders.Add("X-RepoNotes-Key", apiKey);
-        _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        _baseUri = new Uri(baseUrl.TrimEnd('/') + "/");
+        _apiKey = apiKey;
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string relativeUrl, HttpContent? content = null)
+    {
+        var req = new HttpRequestMessage(method, new Uri(_baseUri, relativeUrl));
+        req.Headers.Add("X-RepoNotes-Key", _apiKey);
+        req.Headers.Accept.ParseAdd("application/json");
+        if (content != null) req.Content = content;
+        return req;
+    }
+
+    private async Task<T?> GetJsonAsync<T>(string relativeUrl, CancellationToken ct)
+    {
+        using var req = CreateRequest(HttpMethod.Get, relativeUrl);
+        using var response = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct).ConfigureAwait(false);
     }
 
     public List<ApiNote> GetNotes(DateTimeOffset? since = null) =>
@@ -26,7 +52,19 @@ internal sealed class NotesApiClient : IDisposable
         var url = since.HasValue
             ? $"api/notes?since={Uri.EscapeDataString(since.Value.ToUniversalTime().ToString("O"))}"
             : "api/notes";
-        return await _http.GetFromJsonAsync<List<ApiNote>>(url, JsonOptions, ct).ConfigureAwait(false) ?? [];
+        return await GetJsonAsync<List<ApiNote>>(url, ct).ConfigureAwait(false) ?? [];
+    }
+
+    public async Task<SyncDeltaResponse?> GetSyncDeltaAsync(long? sinceRevision, CancellationToken ct = default)
+    {
+        var url = sinceRevision.HasValue && sinceRevision.Value > 0
+            ? $"api/sync?sinceRevision={sinceRevision.Value}"
+            : "api/sync";
+        using var req = CreateRequest(HttpMethod.Get, url);
+        using var response = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<SyncDeltaResponse>(JsonOptions, ct).ConfigureAwait(false);
     }
 
     public HashSet<long> GetDeletedNoteIds(DateTimeOffset? since = null) =>
@@ -37,7 +75,7 @@ internal sealed class NotesApiClient : IDisposable
         var url = since.HasValue
             ? $"api/notes/deletions?since={Uri.EscapeDataString(since.Value.ToUniversalTime().ToString("O"))}"
             : "api/notes/deletions";
-        var list = await _http.GetFromJsonAsync<List<DeletedApiNote>>(url, JsonOptions, ct).ConfigureAwait(false) ?? [];
+        var list = await GetJsonAsync<List<DeletedApiNote>>(url, ct).ConfigureAwait(false) ?? [];
         return list.Select(n => n.Id).ToHashSet();
     }
 
@@ -45,7 +83,8 @@ internal sealed class NotesApiClient : IDisposable
 
     public async Task<ApiNote> CreateAsync(ApiNoteWrite note, CancellationToken ct = default)
     {
-        using var response = await _http.PostAsJsonAsync("api/notes", note, JsonOptions, ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Post, "api/notes", JsonContent.Create(note, options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         return await response.Content.ReadFromJsonAsync<ApiNote>(JsonOptions, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The notes API returned an empty create response.");
@@ -55,7 +94,8 @@ internal sealed class NotesApiClient : IDisposable
 
     public async Task<ApiNote> UpdateAsync(long id, ApiNoteWrite note, CancellationToken ct = default)
     {
-        using var response = await _http.PutAsJsonAsync($"api/notes/{id}", note, JsonOptions, ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Put, $"api/notes/{id}", JsonContent.Create(note, options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         return await response.Content.ReadFromJsonAsync<ApiNote>(JsonOptions, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The notes API returned an empty update response.");
@@ -73,7 +113,8 @@ internal sealed class NotesApiClient : IDisposable
                 Name = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'))
             })
             .ToList();
-        using var response = await _http.PutAsJsonAsync("api/repositories", new { Repositories = repositories }, JsonOptions, ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Put, "api/repositories", JsonContent.Create(new { Repositories = repositories }, options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
     }
 
@@ -81,7 +122,8 @@ internal sealed class NotesApiClient : IDisposable
 
     public async Task<int> ImportAsync(IReadOnlyCollection<ApiNoteWrite> notes, CancellationToken ct = default)
     {
-        using var response = await _http.PostAsJsonAsync("api/notes/import", new { Notes = notes }, JsonOptions, ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Post, "api/notes/import", JsonContent.Create(new { Notes = notes }, options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         return document.RootElement.GetProperty("imported").GetInt32();
@@ -92,7 +134,8 @@ internal sealed class NotesApiClient : IDisposable
     public async Task DeleteAsync(long id, DateTime expectedUpdatedUtc, CancellationToken ct = default)
     {
         var expected = Uri.EscapeDataString(new DateTimeOffset(DateTime.SpecifyKind(expectedUpdatedUtc, DateTimeKind.Utc)).ToString("O"));
-        using var response = await _http.DeleteAsync($"api/notes/{id}?expectedUpdatedUtc={expected}", ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Delete, $"api/notes/{id}?expectedUpdatedUtc={expected}");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
     }
 
@@ -106,7 +149,8 @@ internal sealed class NotesApiClient : IDisposable
             MimeType = mimeType,
             DataBase64 = Convert.ToBase64String(data)
         };
-        using var response = await _http.PostAsJsonAsync("api/images", payload, JsonOptions, ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Post, "api/images", JsonContent.Create(payload, options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
     }
 
@@ -114,7 +158,8 @@ internal sealed class NotesApiClient : IDisposable
 
     public async Task<byte[]?> DownloadImageAsync(string id, CancellationToken ct = default)
     {
-        using var response = await _http.GetAsync($"api/images/{Uri.EscapeDataString(id)}", ct).ConfigureAwait(false);
+        using var req = CreateRequest(HttpMethod.Get, $"api/images/{Uri.EscapeDataString(id)}");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -122,9 +167,14 @@ internal sealed class NotesApiClient : IDisposable
 
     public void TestConnection() => TestConnectionAsync().GetAwaiter().GetResult();
 
-    public async Task TestConnectionAsync(CancellationToken ct = default) => _ = await GetNotesAsync(null, ct).ConfigureAwait(false);
+    public async Task TestConnectionAsync(CancellationToken ct = default)
+    {
+        var delta = await GetSyncDeltaAsync(long.MaxValue, ct).ConfigureAwait(false);
+        if (delta == null)
+            _ = await GetNotesAsync(null, ct).ConfigureAwait(false);
+    }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose() { }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response)
     {
@@ -135,6 +185,11 @@ internal sealed class NotesApiClient : IDisposable
         throw new InvalidOperationException($"Notes API returned HTTP {(int)response.StatusCode}: {detail}");
     }
 }
+
+internal sealed record SyncDeltaResponse(
+    long Revision,
+    List<ApiNote> Notes,
+    List<long> DeletedIds);
 
 internal sealed record ApiNote(
     long Id,

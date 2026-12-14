@@ -13,6 +13,7 @@ const val VAULT_PERSONAL_REPO_PATH = "Vault - Personal"
 const val VAULT_PROJECTS_REPO_PATH = "Vault - Projects"
 const val VAULT_WORK_REPO_PATH = "Vault - Work"
 
+const val WORK_TAB_PREFIX = "$WORK_NOTEBOOK_REPO_PATH::"
 const val VAULT_PERSONAL_PREFIX = "$VAULT_PERSONAL_REPO_PATH::"
 const val VAULT_PROJECTS_PREFIX = "$VAULT_PROJECTS_REPO_PATH::"
 const val VAULT_WORK_PREFIX = "$VAULT_WORK_REPO_PATH::"
@@ -34,7 +35,8 @@ fun isProjectsRepoPath(rawPath: String): Boolean {
 fun isWorkRepoPath(rawPath: String): Boolean {
     val trimmed = rawPath.trim()
     return trimmed.equals(WORK_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
-        trimmed.equals("work", ignoreCase = true)
+        trimmed.equals("work", ignoreCase = true) ||
+        trimmed.startsWith(WORK_TAB_PREFIX, ignoreCase = true)
 }
 
 fun isVaultPersonalRepoPath(rawPath: String): Boolean =
@@ -78,6 +80,50 @@ fun unwrapRepoPath(rawPath: String): String {
     }
     if (trimmed.equals(VAULT_WORK_REPO_PATH, ignoreCase = true)) return WORK_NOTEBOOK_REPO_PATH
 
+    if (trimmed.startsWith(WORK_TAB_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(WORK_TAB_PREFIX.length).trim()
+    }
+    if (trimmed.equals(WORK_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        trimmed.equals("work", ignoreCase = true)
+    ) return ""
+
+    return trimmed
+}
+
+fun encodePersonalTabRepoPath(tabName: String): String {
+    val trimmed = tabName.trim()
+    return if (trimmed.isEmpty() || trimmed.equals("General", ignoreCase = true)) "" else trimmed
+}
+
+fun encodeWorkTabRepoPath(tabName: String): String {
+    val trimmed = tabName.trim()
+    if (trimmed.startsWith(WORK_TAB_PREFIX, ignoreCase = true)) {
+        val inner = trimmed.substring(WORK_TAB_PREFIX.length).trim()
+        return if (inner.isEmpty() || inner.equals("General", ignoreCase = true)) WORK_NOTEBOOK_REPO_PATH else "$WORK_TAB_PREFIX$inner"
+    }
+    return if (trimmed.isEmpty() ||
+        trimmed.equals("General", ignoreCase = true) ||
+        trimmed.equals(WORK_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        trimmed.equals("work", ignoreCase = true)
+    ) {
+        WORK_NOTEBOOK_REPO_PATH
+    } else {
+        "$WORK_TAB_PREFIX$trimmed"
+    }
+}
+
+fun workTabLabel(rawPath: String): String {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty() ||
+        trimmed.equals(WORK_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
+        trimmed.equals("work", ignoreCase = true) ||
+        trimmed.equals("General", ignoreCase = true)
+    ) {
+        return "General"
+    }
+    if (trimmed.startsWith(WORK_TAB_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(WORK_TAB_PREFIX.length).trim().ifBlank { "General" }
+    }
     return trimmed
 }
 
@@ -112,7 +158,10 @@ fun restoreRepoPathFromVault(targetScope: String, vaultRepoPath: String): String
  */
 fun projectLabel(rawPath: String): String {
     if (isWorkRepoPath(rawPath)) {
-        return WORK_NOTEBOOK_REPO_PATH
+        return workTabLabel(rawPath)
+    }
+    if (rawPath.trim().equals(PROJECTS_NOTEBOOK_REPO_PATH, ignoreCase = true)) {
+        return "General"
     }
     if (isVaultPersonalRepoPath(rawPath)) {
         return "Personal"
