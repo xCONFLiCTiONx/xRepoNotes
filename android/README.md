@@ -12,7 +12,7 @@
 ## Features
 - 🚀 Fast, lightweight Jetpack Compose editor and Markdown notebook
 - ⚙️ Personal Notebook and Work Notebook dual views
-- 🔄 Seamless sync with xServer and desktop xRepoNotes companion
+- 🔄 Seamless sync with Server and desktop xRepoNotes companion
 
 ## Notes Synchronization
 

@@ -25,7 +25,7 @@
         <!-- Central notes database -->
         <DockPanel Margin="0,0,0,10">
             <Button DockPanel.Dock="Right" Content="Test database" Padding="10,4" Click="TestNotesApi_Click"/>
-            <TextBlock Text="Central xServer database" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBlock Text="Central Server database" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <TextBlock Text="Notes API URL" FontWeight="SemiBold"/>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,2,0,6"
@@ -47,7 +47,7 @@
             <TextBlock Text="Local backup &amp; central import" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
-                   Text="Automatic backups are continuously maintained in %LOCALAPPDATA%\xRepoNotes\Backups (xRepoNotes-latest.db + images) for cloud backup tools like xBackup. You can also export a manual backup or import one into xServer."/>
+                   Text="Automatic backups are continuously maintained in %LOCALAPPDATA%\xRepoNotes\Backups (xRepoNotes-latest.db + images) for cloud backup tools like xBackup. You can also export a manual backup or import one into the Server."/>
 
         <Border Height="1" Background="{StaticResource Border}" Margin="0,18,0,14"/>
 

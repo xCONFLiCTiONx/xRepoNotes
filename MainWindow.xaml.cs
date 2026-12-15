@@ -178,7 +178,7 @@ public partial class MainWindow : Window
                 bool discard = DarkDialog.Show(
                     this,
                     "Unsaved changes",
-                    "Some edits could not reach xServer. Discard those pending edits and close?",
+                    "Some edits could not reach the Server. Discard those pending edits and close?",
                     "Discard",
                     "Keep editing");
                 if (!discard)
@@ -1154,7 +1154,7 @@ public partial class MainWindow : Window
         var activeDb = ActiveDatabase;
         if (!activeDb.IsRemoteConfigured)
         {
-            DarkDialog.Show(this, "xServer is not configured", "Open Settings, enter the xServer Notes API URL and key, and test the connection first.");
+            DarkDialog.Show(this, "Server is not configured", "Open Settings, enter the Server Notes API URL and key, and test the connection first.");
             return;
         }
 

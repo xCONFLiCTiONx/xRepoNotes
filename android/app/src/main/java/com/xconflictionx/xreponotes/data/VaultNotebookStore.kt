@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Vault notes live in their own SQLite database and sync with xServer under
+ * Vault notes live in their own SQLite database and sync with Server under
  * "Vault - Personal", "Vault - Projects", and "Vault - Work" repo path tags.
  */
 class VaultNotebookStore(context: Context) : SQLiteOpenHelper(

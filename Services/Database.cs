@@ -7,7 +7,7 @@ using RepoNotes.Models;
 
 namespace RepoNotes.Services;
 
-/// <summary>Local SQLite cache and optional central xServer notes API client.</summary>
+/// <summary>Local SQLite cache and optional central Server notes API client.</summary>
 public sealed class Database
 {
     public sealed record SyncResult(bool HasChanges, List<NoteVM>? Notes);
@@ -394,7 +394,7 @@ public sealed class Database
 
                     if (hasConflictingIds)
                         throw new InvalidOperationException(
-                            "This PC and xServer contain different notes with overlapping IDs. No data was changed. " +
+                            "This PC and the Server contain different notes with overlapping IDs. No data was changed. " +
                             "Back up the local database and resolve the ID conflicts before connecting.");
                 }
 
@@ -1162,7 +1162,7 @@ public sealed class Database
         return true;
     }
 
-    /// <summary>Imports notes from a selected SQLite backup into xServer, then refreshes this PC's cache.</summary>
+    /// <summary>Imports notes from a selected SQLite backup into the Server, then refreshes this PC's cache.</summary>
     public int ImportDatabaseBackup(string backupPath)
     {
         if (!File.Exists(backupPath))
@@ -1216,7 +1216,7 @@ public sealed class Database
             throw new InvalidDataException("The selected database contains no notes.");
 
         using var remote = CreateRemoteClient()
-            ?? throw new InvalidOperationException("Configure the xServer notes API in Settings before importing a backup.");
+            ?? throw new InvalidOperationException("Configure the Server notes API in Settings before importing a backup.");
         var imported = remote.Import(notes);
         var configuredUrl = GetConfiguredApiUrl();
         var serverNotes = remote.GetNotes();

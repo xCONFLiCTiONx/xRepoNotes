@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Work notes live in their own SQLite database and sync with xServer under the "Work Notebook" repo path tag.
+ * Work notes live in their own SQLite database and sync with Server under the "Work Notebook" repo path tag.
  */
 class WorkNotebookStore(context: Context) : SQLiteOpenHelper(
     context.applicationContext,

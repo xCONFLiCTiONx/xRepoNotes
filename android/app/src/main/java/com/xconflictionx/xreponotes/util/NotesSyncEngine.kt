@@ -90,14 +90,14 @@ object NotesSyncEngine {
                         remote.updatedUtc != deleted.updatedUtc
                     }
                     if (deleted.pcId > 0L && changedRemotely)
-                        throw HttpStatusException(409, "A note changed on xServer after deletion was queued. The local deletion is retained for review.")
+                        throw HttpStatusException(409, "A note changed on the Server after deletion was queued. The local deletion is retained for review.")
                     deleteRemoteNote(serverUrl, apiKey, remote)
                 }
                 database.purgeNote(deleted.id)
             }
             val activeLocalNotes = localNotes.filterNot { it.isDeleted }
             if (remoteNotes.isEmpty() && activeLocalNotes.any { it.pcId > 0L })
-                throw IOException("The xServer database returned no notes even though this device has previously synced notes. Local data was kept; refusing to upload or replace it automatically.")
+                throw IOException("The Server database returned no notes even though this device has previously synced notes. Local data was kept; refusing to upload or replace it automatically.")
             if (deletedNotes.isNotEmpty()) {
                 remoteNotes = getRemoteNotes(serverUrl, apiKey)
             }
@@ -195,7 +195,7 @@ object NotesSyncEngine {
                 message = if (conflictCount > 0) {
                     "Synced $total notes; merged $conflictCount conflicting edit(s) with [M]/[D] tags"
                 } else {
-                    "Synced $total note(s) with the xServer database"
+                    "Synced $total note(s) with the Server database"
                 }
             )
         } catch (e: HttpStatusException) {

@@ -17,19 +17,19 @@ All `/api/*` routes require the `X-RepoNotes-Key` header. The key is read from `
 
 A stale update or delete returns HTTP 409 instead of silently overwriting another device's changes. Deletion tombstones are retained in the central database and must not be discarded: a missing note ID is not a new note.
 
-## xServer deployment
+## Server deployment
 
 The AI inference gateway already uses port 11435. Keep this API on **11436**.
 
-1. Publish for the xServer Linux runtime from a machine with the .NET 10 SDK:
+1. Publish for the Server Linux runtime from a machine with the .NET 10 SDK:
 
    ```powershell
    dotnet publish .\Server\RepoNotes.Server.csproj -c Release -r linux-x64 --self-contained false -o .\publish-server
    ```
 
-2. Copy the contents of `publish-server` to `/opt/xreponotes/server/` on xServer.
+2. Copy the contents of `publish-server` to `/opt/xreponotes/server/` on your Server.
 
-3. On xServer, create the service account and data/config directories:
+3. On your Server, create the service account and data/config directories:
 
    ```bash
    sudo useradd --system --home /var/lib/xreponotes --create-home --shell /usr/sbin/nologin xreponotes
@@ -95,9 +95,9 @@ Do not add a public WAN port-forward. Use a private VPN/tunnel route or HTTPS fo
 After the API is running:
 
 1. Open RepoNotes on Windows and choose **Settings**.
-2. Under **Central xServer database**, enter `http://<your-server-ip>:11436` (or your HTTPS URL) and the value of `REPONOTES_API_KEY`.
+2. Under **Central Server database**, enter `http://<your-server-ip>:11436` (or your HTTPS URL) and the value of `REPONOTES_API_KEY`.
 3. Click **Test database**, then **Save**.
-4. The desktop app migrates local notes when the server is empty, keeps a local cache, and refreshes from xServer every 30 seconds while idle.
+4. The desktop app migrates local notes when the server is empty, keeps a local cache, and refreshes from the Server every 30 seconds while idle.
 
 The Android app uses the same URL and key in its Settings screen. When away from the LAN, connect the device through the Zero Trust WARP profile and use the private route. The Android client does not currently implement an interactive Cloudflare Access browser login.
 
@@ -107,7 +107,7 @@ The service creates the same `notes` schema used by the existing Windows app. Do
 
 ## Current implementation status
 
-- **Central API:** note CRUD backed by one xServer-owned SQLite database, with UTC optimistic concurrency checks and persistent deletion tombstones.
+- **Central API:** note CRUD backed by one Server-owned SQLite database, with UTC optimistic concurrency checks and persistent deletion tombstones.
 - **Windows client:** optional central API connection, local SQLite recovery cache, first-connection migration that preserves note IDs and timestamps, periodic server refresh/reconciliation, and deletion-aware sync that never recreates a server-missing cached ID after initial migration.
 - **Android client:** native Jetpack Compose app with a closed-by-default left drawer containing exactly Notes, File editor, and Settings; note list/create/edit/delete; encrypted API-key storage using Android Keystore; and deletion-aware sync using server tombstones.
 - **Android file editor:** opens files through Android's Storage Access Framework and accepts external `ACTION_VIEW`, `ACTION_SEND`, and `ACTION_SEND_MULTIPLE` intents. It detects text from file contents, rejects known database formats and binary data, and supports Save/Save As. Multiple files received through `ACTION_SEND_MULTIPLE` are queued and opened sequentially.

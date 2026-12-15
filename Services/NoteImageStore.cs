@@ -185,7 +185,7 @@ public static class NoteImageStore
         var (url, key) = GetConfig();
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
         {
-            LastError = "xServer URL or API key is not configured.";
+            LastError = "Server URL or API key is not configured.";
             return null;
         }
 
@@ -232,7 +232,7 @@ public static class NoteImageStore
         var (url, key) = GetConfig();
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
         {
-            LastError = "xServer URL or API key is not configured.";
+            LastError = "Server URL or API key is not configured.";
             return null;
         }
 
@@ -290,7 +290,7 @@ public static class NoteImageStore
             var (url, key) = GetConfig();
             if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             {
-                LastError = "xServer URL or API key is not configured.";
+                LastError = "Server URL or API key is not configured.";
                 return null;
             }
 

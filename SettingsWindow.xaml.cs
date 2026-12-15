@@ -382,9 +382,9 @@ public partial class SettingsWindow : Window
         if (picker.ShowDialog(this) != true) return;
 
         if (!DarkDialog.Show(this, "Import database backup?",
-            "Notes from the selected backup will be imported into the existing xServer database.\n\n" +
-            "Matching note IDs on xServer will be replaced with the backup versions. Other xServer notes will remain. " +
-            "Your selected file and the xServer database file will not be overwritten.",
+            "Notes from the selected backup will be imported into the existing Server database.\n\n" +
+            "Matching note IDs on the Server will be replaced with the backup versions. Other Server notes will remain. " +
+            "Your selected file and the Server database file will not be overwritten.",
             "Import", "Cancel"))
             return;
 
@@ -397,7 +397,7 @@ public partial class SettingsWindow : Window
         try
         {
             var count = await Task.Run(() => _db.ImportDatabaseBackup(picker.FileName));
-            DarkDialog.Show(this, "Import complete", $"Imported {count:N0} notes into xServer.");
+            DarkDialog.Show(this, "Import complete", $"Imported {count:N0} notes into Server.");
             DialogResult = true;
         }
         catch (Exception ex)
