@@ -1,7 +1,7 @@
 <Window x:Class="RepoNotes.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Settings" Width="920" Height="700" MinWidth="680" MinHeight="520" MaxWidth="1680" MaxHeight="1000" ResizeMode="CanResize"
+        Title="Settings" Width="920" Height="580" MinWidth="680" MinHeight="500" MaxWidth="1680" MaxHeight="1000" ResizeMode="CanResize"
         Icon="/xRepoNotes;component/icons/icon.ico"
         WindowStartupLocation="Manual" ShowInTaskbar="False"
         Background="{StaticResource Bg0}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13"
@@ -37,6 +37,18 @@
             <PasswordBox x:Name="NotesApiKeyBox"/>
             <Button Grid.Column="1" Content="Clear" Margin="8,0,0,0" Padding="10,4" Click="ClearNotesApiKey_Click"/>
         </Grid>
+
+        <TextBlock Text="Recycle Bin retention (days)" FontWeight="SemiBold" Margin="0,12,0,0"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,2,0,6"
+                   Text="Deleted notes stay in the Server Recycle Bin before auto-cleanup. Set to 0 to keep indefinitely (default: 365 days / 1 year). Synced across PC and Android."/>
+        <WrapPanel Orientation="Horizontal">
+            <TextBox x:Name="RecycleBinRetentionBox" Width="110" Margin="0,0,8,4" TextChanged="RecycleBinRetentionBox_TextChanged"/>
+            <Button Content="30 days" Padding="10,4" Margin="0,0,6,4" Tag="30" Click="RetentionPreset_Click"/>
+            <Button Content="90 days" Padding="10,4" Margin="0,0,6,4" Tag="90" Click="RetentionPreset_Click"/>
+            <Button Content="1 year (365)" Padding="10,4" Margin="0,0,6,4" Tag="365" Click="RetentionPreset_Click"/>
+            <Button Content="Indefinite (0)" Padding="10,4" Margin="0,0,8,4" Tag="0" Click="RetentionPreset_Click"/>
+            <TextBlock x:Name="RecycleBinRetentionHint" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="0,0,0,4" FontSize="12"/>
+        </WrapPanel>
 
         <Border Height="1" Background="{StaticResource Border}" Margin="0,14,0,10"/>
         <DockPanel>
@@ -99,7 +111,7 @@
         <!-- Buttons -->
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
             <Button Content="Cancel" MinWidth="84" Margin="0,0,8,0" IsCancel="True"/>
-            <Button Content="Save" MinWidth="84" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="Save_Click"/>
+            <Button x:Name="SaveButton" Content="Save" MinWidth="84" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="Save_Click"/>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>

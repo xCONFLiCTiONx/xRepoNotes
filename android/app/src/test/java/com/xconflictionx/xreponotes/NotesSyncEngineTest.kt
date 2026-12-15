@@ -1,5 +1,7 @@
 package com.xconflictionx.xreponotes
 
+import com.xconflictionx.xreponotes.data.NotePage
+import com.xconflictionx.xreponotes.data.NoteSection
 import com.xconflictionx.xreponotes.data.PROJECTS_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.WORK_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.encodePersonalTabRepoPath
@@ -8,6 +10,7 @@ import com.xconflictionx.xreponotes.data.isPersonalRepoPath
 import com.xconflictionx.xreponotes.data.isProjectsRepoPath
 import com.xconflictionx.xreponotes.data.isWorkRepoPath
 import com.xconflictionx.xreponotes.data.workTabLabel
+import com.xconflictionx.xreponotes.util.NotebookSyncEngine
 import com.xconflictionx.xreponotes.util.NotesSyncEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,5 +106,75 @@ class NotesSyncEngineTest {
         assertFalse(isProjectsRepoPath(""))
         assertFalse(isProjectsRepoPath("ToDo"))
         assertFalse(isProjectsRepoPath("Work Notebook::Meetings"))
+    }
+
+    @Test
+    fun testPreserveEmptySections_doesNotResurrectDeletedSyncedNotes() {
+        val deletedSyncedPage = NotePage(
+            id = "note-1",
+            clientId = "legacy:365",
+            title = "Deleted on PC",
+            content = "Old deleted content",
+            pcId = 365L,
+            isDirty = false
+        )
+        val zombieProjectSection = NoteSection(
+            id = "proj-1",
+            title = "OldRepo",
+            repoPath = "E:\\OldRepo",
+            pages = listOf(deletedSyncedPage)
+        )
+        val emptyNewRepoSection = NoteSection(
+            id = "proj-2",
+            title = "BrandNewRepo",
+            repoPath = "BrandNewRepo",
+            pages = listOf(NotePage(title = "New note", content = "", pcId = 0L))
+        )
+
+        val preservedProjects = NotebookSyncEngine.preserveEmptySections(
+            previousSections = listOf(zombieProjectSection, emptyNewRepoSection),
+            existingTitlesLower = emptySet(),
+            savedTabTitlesLower = emptySet(),
+            isEligible = { true },
+            titleFor = { it.title },
+            normalizeEmptySection = { it.copy(pages = listOf(NotePage())) }
+        )
+
+        assertEquals(1, preservedProjects.size)
+        assertEquals("BrandNewRepo", preservedProjects[0].title)
+        assertTrue(preservedProjects[0].pages.all { it.pcId == 0L && it.content.isBlank() })
+    }
+
+    @Test
+    fun testPreserveEmptySections_savedCustomTabClearsDeletedPages() {
+        val deletedSyncedPage = NotePage(
+            id = "note-2",
+            clientId = "legacy:366",
+            title = "Deleted from tab",
+            content = "Should not reappear",
+            pcId = 366L,
+            isDirty = false
+        )
+        val savedCustomTab = NoteSection(
+            id = "tab-1",
+            title = "Ideas",
+            repoPath = "Ideas",
+            pages = listOf(deletedSyncedPage)
+        )
+
+        val preservedTabs = NotebookSyncEngine.preserveEmptySections(
+            previousSections = listOf(savedCustomTab),
+            existingTitlesLower = emptySet(),
+            savedTabTitlesLower = setOf("ideas"),
+            isEligible = { true },
+            titleFor = { it.title },
+            normalizeEmptySection = { it.copy(pages = listOf(NotePage())) }
+        )
+
+        assertEquals(1, preservedTabs.size)
+        assertEquals("Ideas", preservedTabs[0].title)
+        assertEquals(1, preservedTabs[0].pages.size)
+        assertEquals(0L, preservedTabs[0].pages[0].pcId)
+        assertEquals("", preservedTabs[0].pages[0].content)
     }
 }

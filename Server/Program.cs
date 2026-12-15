@@ -25,8 +25,37 @@ var connectionString = new SqliteConnectionStringBuilder
 }.ToString();
 
 await InitializeDatabase(connectionString);
+await PurgeExpiredRecycleBinAsync(connectionString, CancellationToken.None);
 
 var app = builder.Build();
+
+var cleanupTask = Task.Run(async () =>
+{
+    using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
+    try
+    {
+        while (await timer.WaitForNextTickAsync(app.Lifetime.ApplicationStopping))
+        {
+            try
+            {
+                await PurgeExpiredRecycleBinAsync(connectionString, app.Lifetime.ApplicationStopping);
+            }
+            catch (OperationCanceledException) when (app.Lifetime.ApplicationStopping.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+                // Ignore transient errors during periodic cleanup so the server stays up.
+            }
+        }
+    }
+    catch (OperationCanceledException)
+    {
+        // Shutdown requested.
+    }
+});
+app.Lifetime.ApplicationStopped.Register(() => _ = cleanupTask);
 var verifyHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
 var verifyEndpoint = builder.Configuration["RepoNotes:VerifyUrl"]
     ?? Environment.GetEnvironmentVariable("REPONOTES_VERIFY_URL");
@@ -374,30 +403,91 @@ app.MapDelete("/api/notes/{id:long}", async (long id, DateTimeOffset expectedUpd
     await using var db = new SqliteConnection(connectionString);
     await db.OpenAsync(ct);
     await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
-    var rev = await NextRevisionAsync(db, tx, ct);
-    await using var cmd = db.CreateCommand();
-    cmd.Transaction = tx;
-    cmd.CommandText = "DELETE FROM notes WHERE id=$id AND julianday(updated_utc)=julianday($expected)";
-    cmd.Parameters.AddWithValue("$id", id);
-    cmd.Parameters.AddWithValue("$expected", expectedUpdatedUtc.ToUniversalTime().ToString("O"));
-    var deleted = await cmd.ExecuteNonQueryAsync(ct);
-    if (deleted == 1)
+
+    string? repoPath = null;
+    string title = "";
+    string body = "";
+    string createdUtc = "";
+    string updatedUtc = "";
+    bool found = false;
+
+    await using (var selectCmd = db.CreateCommand())
     {
-        await using var delLogCmd = db.CreateCommand();
-        delLogCmd.Transaction = tx;
-        delLogCmd.CommandText = """
-            INSERT INTO deleted_notes(id, deleted_utc, revision)
-            VALUES($id, $del, $rev)
-            ON CONFLICT(id) DO UPDATE SET deleted_utc=excluded.deleted_utc, revision=excluded.revision;
+        selectCmd.Transaction = tx;
+        selectCmd.CommandText = """
+            SELECT repo_path, title, body, created_utc, updated_utc
+            FROM notes
+            WHERE id=$id AND julianday(updated_utc)=julianday($expected);
             """;
-        delLogCmd.Parameters.AddWithValue("$id", id);
-        delLogCmd.Parameters.AddWithValue("$del", DateTimeOffset.UtcNow.ToString("O"));
-        delLogCmd.Parameters.AddWithValue("$rev", rev);
-        await delLogCmd.ExecuteNonQueryAsync(ct);
+        selectCmd.Parameters.AddWithValue("$id", id);
+        selectCmd.Parameters.AddWithValue("$expected", expectedUpdatedUtc.ToUniversalTime().ToString("O"));
+        await using var reader = await selectCmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+            found = true;
+            repoPath = reader.IsDBNull(0) ? null : reader.GetString(0);
+            title = reader.GetString(1);
+            body = reader.GetString(2);
+            createdUtc = reader.GetString(3);
+            updatedUtc = reader.GetString(4);
+        }
+    }
+
+    if (found)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        var rev = await NextRevisionAsync(db, tx, ct);
+
+        await using (var recycleCmd = db.CreateCommand())
+        {
+            recycleCmd.Transaction = tx;
+            recycleCmd.CommandText = """
+                INSERT INTO recycle_bin(id, repo_path, title, body, created_utc, updated_utc, deleted_utc)
+                VALUES($id, $repo, $title, $body, $created, $updated, $deleted)
+                ON CONFLICT(id) DO UPDATE SET
+                    repo_path=excluded.repo_path,
+                    title=excluded.title,
+                    body=excluded.body,
+                    created_utc=excluded.created_utc,
+                    updated_utc=excluded.updated_utc,
+                    deleted_utc=excluded.deleted_utc;
+                """;
+            recycleCmd.Parameters.AddWithValue("$id", id);
+            recycleCmd.Parameters.AddWithValue("$repo", string.IsNullOrWhiteSpace(repoPath) ? DBNull.Value : repoPath);
+            recycleCmd.Parameters.AddWithValue("$title", title);
+            recycleCmd.Parameters.AddWithValue("$body", body);
+            recycleCmd.Parameters.AddWithValue("$created", createdUtc);
+            recycleCmd.Parameters.AddWithValue("$updated", updatedUtc);
+            recycleCmd.Parameters.AddWithValue("$deleted", now);
+            await recycleCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM notes WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var delLogCmd = db.CreateCommand())
+        {
+            delLogCmd.Transaction = tx;
+            delLogCmd.CommandText = """
+                INSERT INTO deleted_notes(id, deleted_utc, revision)
+                VALUES($id, $del, $rev)
+                ON CONFLICT(id) DO UPDATE SET deleted_utc=excluded.deleted_utc, revision=excluded.revision;
+                """;
+            delLogCmd.Parameters.AddWithValue("$id", id);
+            delLogCmd.Parameters.AddWithValue("$del", now);
+            delLogCmd.Parameters.AddWithValue("$rev", rev);
+            await delLogCmd.ExecuteNonQueryAsync(ct);
+        }
 
         await tx.CommitAsync(ct);
         return (IResult)Results.NoContent();
     }
+
     await tx.RollbackAsync(ct);
     await using var exists = db.CreateCommand();
     exists.CommandText = "SELECT 1 FROM notes WHERE id=$id";
@@ -405,6 +495,286 @@ app.MapDelete("/api/notes/{id:long}", async (long id, DateTimeOffset expectedUpd
     return await exists.ExecuteScalarAsync(ct) is null
         ? (IResult)Results.NotFound()
         : (IResult)Results.Conflict(new { error = "This note changed after it was loaded. Reload before deleting." });
+});
+
+app.MapGet("/api/settings", async (CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    var retentionDays = await GetRecycleBinRetentionDaysAsync(db, ct);
+    return Results.Ok(new ServerSettingsDto(retentionDays));
+});
+
+app.MapPut("/api/settings", async (ServerSettingsDto request, CancellationToken ct) =>
+{
+    if (request.RecycleBinRetentionDays < 0 || request.RecycleBinRetentionDays > 36500)
+        return Results.BadRequest(new { error = "Recycle bin retention days must be between 0 (indefinite) and 36500." });
+
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using (var cmd = db.CreateCommand())
+    {
+        cmd.CommandText = """
+            INSERT INTO app_settings(key, value, updated_utc)
+            VALUES('recycle_bin_retention_days', $val, $now)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_utc=excluded.updated_utc;
+            """;
+        cmd.Parameters.AddWithValue("$val", request.RecycleBinRetentionDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    if (request.RecycleBinRetentionDays > 0)
+        await PurgeExpiredRecycleBinAsync(connectionString, ct);
+
+    return Results.Ok(new ServerSettingsDto(request.RecycleBinRetentionDays));
+});
+
+app.MapGet("/api/recycle-bin", async (int? windowDays, string? beforeUtc, long? beforeId, int? limit, CancellationToken ct) =>
+{
+    await PurgeExpiredRecycleBinAsync(connectionString, ct);
+
+    var effWindowDays = Math.Clamp(windowDays ?? 30, 1, 3650);
+    var effLimit = Math.Clamp(limit ?? 100, 1, 500);
+
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+
+    var retentionDays = await GetRecycleBinRetentionDaysAsync(db, ct);
+
+    int totalCount;
+    await using (var countCmd = db.CreateCommand())
+    {
+        countCmd.CommandText = "SELECT COUNT(*) FROM recycle_bin;";
+        totalCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(ct));
+    }
+
+    DateTimeOffset parsedBefore = default;
+    bool hasBefore = !string.IsNullOrWhiteSpace(beforeUtc) && DateTimeOffset.TryParse(beforeUtc, out parsedBefore);
+    if (hasBefore) parsedBefore = parsedBefore.ToUniversalTime();
+
+    DateTimeOffset lowerBound = (hasBefore ? parsedBefore : DateTimeOffset.UtcNow).AddDays(-effWindowDays);
+
+    static async Task<List<RecycleBinNoteDto>> QueryWindowAsync(
+        SqliteConnection conn,
+        bool useCursor,
+        DateTimeOffset cursorUtc,
+        long? cursorId,
+        DateTimeOffset windowStart,
+        int maxRowsPlusOne,
+        CancellationToken token)
+    {
+        var list = new List<RecycleBinNoteDto>();
+        await using var cmd = conn.CreateCommand();
+        var cursorSql = "";
+        if (useCursor)
+        {
+            cursorSql = cursorId.HasValue
+                ? " AND (julianday(deleted_utc) < julianday($beforeUtc) OR (julianday(deleted_utc) = julianday($beforeUtc) AND id < $beforeId))"
+                : " AND julianday(deleted_utc) < julianday($beforeUtc)";
+            cmd.Parameters.AddWithValue("$beforeUtc", cursorUtc.ToString("O"));
+            if (cursorId.HasValue) cmd.Parameters.AddWithValue("$beforeId", cursorId.Value);
+        }
+
+        cmd.CommandText = $"""
+            SELECT id, repo_path, title, body, created_utc, updated_utc, deleted_utc
+            FROM recycle_bin
+            WHERE julianday(deleted_utc) >= julianday($lowerBound){cursorSql}
+            ORDER BY julianday(deleted_utc) DESC, id DESC
+            LIMIT $limitPlusOne;
+            """;
+        cmd.Parameters.AddWithValue("$lowerBound", windowStart.ToString("O"));
+        cmd.Parameters.AddWithValue("$limitPlusOne", maxRowsPlusOne);
+
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            list.Add(new RecycleBinNoteDto(
+                reader.GetInt64(0),
+                reader.IsDBNull(1) ? "" : reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                DateTimeOffset.Parse(reader.GetString(4)),
+                DateTimeOffset.Parse(reader.GetString(5)),
+                DateTimeOffset.Parse(reader.GetString(6))));
+        }
+        return list;
+    }
+
+    var rows = await QueryWindowAsync(db, hasBefore, parsedBefore, beforeId, lowerBound, effLimit + 1, ct);
+
+    if (hasBefore && rows.Count == 0)
+    {
+        await using var nextOlderCmd = db.CreateCommand();
+        var cursorSql = beforeId.HasValue
+            ? "(julianday(deleted_utc) < julianday($beforeUtc) OR (julianday(deleted_utc) = julianday($beforeUtc) AND id < $beforeId))"
+            : "julianday(deleted_utc) < julianday($beforeUtc)";
+        nextOlderCmd.CommandText = $"""
+            SELECT deleted_utc
+            FROM recycle_bin
+            WHERE {cursorSql}
+            ORDER BY julianday(deleted_utc) DESC, id DESC
+            LIMIT 1;
+            """;
+        nextOlderCmd.Parameters.AddWithValue("$beforeUtc", parsedBefore.ToString("O"));
+        if (beforeId.HasValue) nextOlderCmd.Parameters.AddWithValue("$beforeId", beforeId.Value);
+
+        var newestRemaining = await nextOlderCmd.ExecuteScalarAsync(ct) as string;
+        if (!string.IsNullOrWhiteSpace(newestRemaining) && DateTimeOffset.TryParse(newestRemaining, out var newestDto))
+        {
+            lowerBound = newestDto.ToUniversalTime().AddDays(-effWindowDays);
+            rows = await QueryWindowAsync(db, true, parsedBefore, beforeId, lowerBound, effLimit + 1, ct);
+        }
+    }
+
+    DateTimeOffset? nextBeforeUtc;
+    long? nextBeforeId;
+    int olderCount;
+
+    if (rows.Count > effLimit)
+    {
+        rows = rows.Take(effLimit).ToList();
+        var last = rows[^1];
+        nextBeforeUtc = last.DeletedUtc.ToUniversalTime();
+        nextBeforeId = last.Id;
+
+        await using var olderCmd = db.CreateCommand();
+        olderCmd.CommandText = """
+            SELECT COUNT(*)
+            FROM recycle_bin
+            WHERE julianday(deleted_utc) < julianday($cursorUtc)
+               OR (julianday(deleted_utc) = julianday($cursorUtc) AND id < $cursorId);
+            """;
+        olderCmd.Parameters.AddWithValue("$cursorUtc", nextBeforeUtc.Value.ToString("O"));
+        olderCmd.Parameters.AddWithValue("$cursorId", nextBeforeId.Value);
+        olderCount = Convert.ToInt32(await olderCmd.ExecuteScalarAsync(ct));
+    }
+    else
+    {
+        nextBeforeUtc = lowerBound;
+        nextBeforeId = null;
+
+        await using var olderCmd = db.CreateCommand();
+        olderCmd.CommandText = "SELECT COUNT(*) FROM recycle_bin WHERE julianday(deleted_utc) < julianday($lowerBound);";
+        olderCmd.Parameters.AddWithValue("$lowerBound", lowerBound.ToString("O"));
+        olderCount = Convert.ToInt32(await olderCmd.ExecuteScalarAsync(ct));
+    }
+
+    var hasMore = olderCount > 0;
+    return Results.Ok(new RecycleBinPageDto(
+        rows,
+        totalCount,
+        retentionDays,
+        hasMore,
+        olderCount,
+        hasMore ? nextBeforeUtc : null,
+        hasMore ? nextBeforeId : null));
+});
+
+app.MapPost("/api/recycle-bin/{id:long}/restore", async (long id, CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+
+    string repoPath = "";
+    string title = "";
+    string body = "";
+    DateTimeOffset createdUtc = default;
+    bool found = false;
+
+    await using (var selectCmd = db.CreateCommand())
+    {
+        selectCmd.Transaction = tx;
+        selectCmd.CommandText = "SELECT repo_path, title, body, created_utc FROM recycle_bin WHERE id=$id;";
+        selectCmd.Parameters.AddWithValue("$id", id);
+        await using var reader = await selectCmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+            found = true;
+            repoPath = reader.IsDBNull(0) ? "" : reader.GetString(0);
+            title = reader.GetString(1);
+            body = reader.GetString(2);
+            createdUtc = DateTimeOffset.Parse(reader.GetString(3));
+        }
+    }
+
+    if (!found)
+    {
+        await tx.RollbackAsync(ct);
+        return (IResult)Results.NotFound();
+    }
+
+    var rev = await NextRevisionAsync(db, tx, ct);
+    var now = DateTimeOffset.UtcNow;
+
+    bool idOccupied;
+    await using (var checkCmd = db.CreateCommand())
+    {
+        checkCmd.Transaction = tx;
+        checkCmd.CommandText = "SELECT 1 FROM notes WHERE id=$id;";
+        checkCmd.Parameters.AddWithValue("$id", id);
+        idOccupied = await checkCmd.ExecuteScalarAsync(ct) is not null;
+    }
+
+    long restoredId;
+    await using (var insertCmd = db.CreateCommand())
+    {
+        insertCmd.Transaction = tx;
+        insertCmd.CommandText = """
+            INSERT INTO notes(id, repo_path, title, body, created_utc, updated_utc, revision)
+            VALUES($id, $repo, $title, $body, $created, $updated, $rev);
+            SELECT last_insert_rowid();
+            """;
+        insertCmd.Parameters.AddWithValue("$id", idOccupied ? DBNull.Value : id);
+        insertCmd.Parameters.AddWithValue("$repo", string.IsNullOrWhiteSpace(repoPath) ? DBNull.Value : repoPath);
+        insertCmd.Parameters.AddWithValue("$title", title);
+        insertCmd.Parameters.AddWithValue("$body", body);
+        insertCmd.Parameters.AddWithValue("$created", createdUtc.ToUniversalTime().ToString("O"));
+        insertCmd.Parameters.AddWithValue("$updated", now.ToString("O"));
+        insertCmd.Parameters.AddWithValue("$rev", rev);
+        restoredId = (long)(await insertCmd.ExecuteScalarAsync(ct))!;
+    }
+
+    await using (var delLogCmd = db.CreateCommand())
+    {
+        delLogCmd.Transaction = tx;
+        delLogCmd.CommandText = "DELETE FROM deleted_notes WHERE id=$id;";
+        delLogCmd.Parameters.AddWithValue("$id", restoredId);
+        await delLogCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await using (var delBinCmd = db.CreateCommand())
+    {
+        delBinCmd.Transaction = tx;
+        delBinCmd.CommandText = "DELETE FROM recycle_bin WHERE id=$id;";
+        delBinCmd.Parameters.AddWithValue("$id", id);
+        await delBinCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await tx.CommitAsync(ct);
+    return (IResult)Results.Ok(new NoteDto(restoredId, repoPath, title, body, createdUtc, now));
+});
+
+app.MapDelete("/api/recycle-bin/{id:long}", async (long id, CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM recycle_bin WHERE id=$id;";
+    cmd.Parameters.AddWithValue("$id", id);
+    var deleted = await cmd.ExecuteNonQueryAsync(ct);
+    return deleted > 0 ? (IResult)Results.NoContent() : (IResult)Results.NotFound();
+});
+
+app.MapDelete("/api/recycle-bin", async (CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM recycle_bin;";
+    var purged = await cmd.ExecuteNonQueryAsync(ct);
+    return Results.Ok(new { purged });
 });
 
 app.MapGet("/api/repositories", async (CancellationToken ct) =>
@@ -512,6 +882,30 @@ app.MapGet("/api/images/{id}", async (string id, CancellationToken ct) =>
 
 app.Run();
 
+static async Task<int> GetRecycleBinRetentionDaysAsync(SqliteConnection db, CancellationToken ct)
+{
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = "SELECT value FROM app_settings WHERE key='recycle_bin_retention_days';";
+    var raw = await cmd.ExecuteScalarAsync(ct) as string;
+    return int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var days)
+        ? Math.Max(0, days)
+        : 365;
+}
+
+static async Task<int> PurgeExpiredRecycleBinAsync(string connectionString, CancellationToken ct)
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    var retentionDays = await GetRecycleBinRetentionDaysAsync(db, ct);
+    if (retentionDays <= 0) return 0;
+
+    var cutoff = DateTimeOffset.UtcNow.AddDays(-retentionDays).ToString("O");
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM recycle_bin WHERE julianday(deleted_utc) <= julianday($cutoff);";
+    cmd.Parameters.AddWithValue("$cutoff", cutoff);
+    return await cmd.ExecuteNonQueryAsync(ct);
+}
+
 static async Task<long> NextRevisionAsync(SqliteConnection db, SqliteTransaction tx, CancellationToken ct)
 {
     await using var cmd = db.CreateCommand();
@@ -582,8 +976,30 @@ static async Task InitializeDatabase(string connectionString)
                 data BLOB NOT NULL,
                 created_utc TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS recycle_bin(
+                id          INTEGER PRIMARY KEY,
+                repo_path   TEXT NULL,
+                title       TEXT NOT NULL DEFAULT '',
+                body        TEXT NOT NULL DEFAULT '',
+                created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL,
+                deleted_utc TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_recycle_bin_deleted ON recycle_bin(deleted_utc);
+            CREATE TABLE IF NOT EXISTS app_settings(
+                key         TEXT PRIMARY KEY,
+                value       TEXT NOT NULL,
+                updated_utc TEXT NOT NULL
+            );
             """;
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    await using (var seedCmd = db.CreateCommand())
+    {
+        seedCmd.CommandText = "INSERT OR IGNORE INTO app_settings(key, value, updated_utc) VALUES('recycle_bin_retention_days', '365', $now);";
+        seedCmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await seedCmd.ExecuteNonQueryAsync();
     }
 
     await EnsureColumnAsync(db, "notes", "revision", "INTEGER NOT NULL DEFAULT 1");
@@ -623,3 +1039,20 @@ record SaveNoteRequest(
 record RepositoryCatalogRequest(List<RepositoryDto> Repositories);
 record RepositoryDto(string Path, string Name);
 record UploadImageRequest(string? Id, string? MimeType, string? DataBase64);
+record ServerSettingsDto(int RecycleBinRetentionDays);
+record RecycleBinNoteDto(
+    long Id,
+    string RepoPath,
+    string Title,
+    string Body,
+    DateTimeOffset CreatedUtc,
+    DateTimeOffset UpdatedUtc,
+    DateTimeOffset DeletedUtc);
+record RecycleBinPageDto(
+    List<RecycleBinNoteDto> Notes,
+    int TotalCount,
+    int RetentionDays,
+    bool HasMore,
+    int OlderCount,
+    DateTimeOffset? NextBeforeUtc,
+    long? NextBeforeId);

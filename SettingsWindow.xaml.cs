@@ -14,6 +14,8 @@ public partial class SettingsWindow : Window
     private bool _suppressKeyEvents;
     private string _savedKey = "";
     private bool _clearNotesApiKey;
+    private bool _isRetentionModified;
+    private bool _suppressRetentionEvents;
 
     private enum KeyStatus { NotSet, Saved, UnsavedChanges, Cleared }
 
@@ -26,6 +28,11 @@ public partial class SettingsWindow : Window
         RootBox.Text = db.GetSetting("root");
         NotesApiUrlBox.Text = db.GetSetting("notes_api_url");
         NotesApiKeyBox.Password = db.GetSecret("notes_api_key");
+        _suppressRetentionEvents = true;
+        var cachedDays = db.GetCachedRecycleBinRetentionDays();
+        RecycleBinRetentionBox.Text = cachedDays.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        UpdateRetentionHint(cachedDays, fromServer: false);
+        _suppressRetentionEvents = false;
         UrlBox.Text = db.GetSetting("ai_url");
 
         var model = db.GetSetting("ai_model");
@@ -52,6 +59,7 @@ public partial class SettingsWindow : Window
         Loaded += async (_, _) =>
         {
             FitToVisibleWorkArea();
+            await LoadServerRecycleRetentionAsync();
             await AutoFetchModelsAsync();
         };
     }
@@ -64,11 +72,11 @@ public partial class SettingsWindow : Window
         // Keep the settings window within the usable desktop (excluding taskbar)
         // even when the owner is maximized or positioned near a screen edge.
         Width = Math.Min(920, Math.Max(MinWidth, area.Width * 0.90));
-        Height = Math.Min(700, Math.Max(MinHeight, area.Height * 0.90));
-        if (Width > area.Width) Width = area.Width;
-        if (Height > area.Height) Height = area.Height;
+        Height = Math.Min(580, Math.Max(MinHeight, area.Height * 0.90));
+        if (Width > area.Width - 16) Width = Math.Max(320, area.Width - 16);
+        if (Height > area.Height - 16) Height = Math.Max(320, area.Height - 16);
         MinWidth = Math.Min(680, Width);
-        MinHeight = Math.Min(520, Height);
+        MinHeight = Math.Min(500, Height);
 
         double left = area.Left + (area.Width - Width) / 2;
         double top = area.Top + (area.Height - Height) / 2;
@@ -306,6 +314,61 @@ public partial class SettingsWindow : Window
         _clearNotesApiKey = true;
     }
 
+    private void RecycleBinRetentionBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressRetentionEvents) return;
+        _isRetentionModified = true;
+        if (int.TryParse(RecycleBinRetentionBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var days) &&
+            days >= 0 && days <= 36500)
+        {
+            UpdateRetentionHint(days, fromServer: false);
+        }
+        else
+        {
+            RecycleBinRetentionHint.Text = "Enter a whole number from 0 (indefinite) to 36500";
+        }
+    }
+
+    private void RetentionPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag)
+        {
+            RecycleBinRetentionBox.Text = tag;
+            RecycleBinRetentionBox.Focus();
+            RecycleBinRetentionBox.CaretIndex = RecycleBinRetentionBox.Text.Length;
+        }
+    }
+
+    private void UpdateRetentionHint(int days, bool fromServer)
+    {
+        var label = days == 0 ? "Kept indefinitely" : $"Auto-deleted after {days} day{(days == 1 ? "" : "s")}";
+        RecycleBinRetentionHint.Text = fromServer ? $"{label} (synced from Server)" : label;
+    }
+
+    private async Task LoadServerRecycleRetentionAsync()
+    {
+        var url = NotesApiUrlBox.Text.Trim();
+        var key = NotesApiKeyBox.Password.Trim();
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key)) return;
+
+        try
+        {
+            using var client = new NotesApiClient(url, key);
+            var settings = await client.GetServerSettingsAsync();
+            var days = Math.Max(0, settings.RecycleBinRetentionDays);
+            _db.SetSetting(Database.RecycleBinRetentionSettingKey, days.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            if (!_isRetentionModified)
+            {
+                _suppressRetentionEvents = true;
+                RecycleBinRetentionBox.Text = days.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                UpdateRetentionHint(days, fromServer: true);
+                _suppressRetentionEvents = false;
+            }
+        }
+        catch { }
+    }
+
     private async void TestNotesApi_Click(object sender, RoutedEventArgs e)
     {
         var btn = sender as Button;
@@ -439,12 +502,19 @@ public partial class SettingsWindow : Window
         SetKeyBadge(KeyStatus.Cleared);
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e)
     {
         var root = RootBox.Text.Trim();
         if (root.Length > 0 && !System.IO.Directory.Exists(root))
         {
             DarkDialog.Show(this, "Folder not found", "That repos directory doesn't exist on disk.");
+            return;
+        }
+
+        if (!int.TryParse(RecycleBinRetentionBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var retentionDays) ||
+            retentionDays < 0 || retentionDays > 36500)
+        {
+            DarkDialog.Show(this, "Invalid Recycle Bin retention", "Enter a whole number of days between 0 (keep indefinitely) and 36500.");
             return;
         }
 
@@ -482,6 +552,41 @@ public partial class SettingsWindow : Window
         {
             _db.SetSecret("ai_key", _savedKey);
             _db.SetSecret("gemini", _savedKey);
+        }
+
+        var effectiveNotesKey = _clearNotesApiKey && string.IsNullOrWhiteSpace(NotesApiKeyBox.Password)
+            ? ""
+            : (!string.IsNullOrWhiteSpace(NotesApiKeyBox.Password) ? NotesApiKeyBox.Password.Trim() : _db.GetSecret("notes_api_key"));
+
+        if (!string.IsNullOrWhiteSpace(notesApiUrl) && !string.IsNullOrWhiteSpace(effectiveNotesKey))
+        {
+            SaveButton.IsEnabled = false;
+            SaveButton.Content = "Saving…";
+            try
+            {
+                using var client = new NotesApiClient(notesApiUrl, effectiveNotesKey);
+                var saved = await client.UpdateServerSettingsAsync(retentionDays);
+                _db.SetSetting(
+                    Database.RecycleBinRetentionSettingKey,
+                    Math.Max(0, saved.RecycleBinRetentionDays).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception ex)
+            {
+                DarkDialog.Show(this, "Could not sync Recycle Bin retention",
+                    $"Settings were saved locally, but updating the Recycle Bin retention on the Server failed:\n\n{ex.Message}");
+                return;
+            }
+            finally
+            {
+                SaveButton.IsEnabled = true;
+                SaveButton.Content = "Save";
+            }
+        }
+        else
+        {
+            _db.SetSetting(
+                Database.RecycleBinRetentionSettingKey,
+                retentionDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
         DialogResult = true;

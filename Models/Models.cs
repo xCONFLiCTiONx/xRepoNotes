@@ -271,3 +271,64 @@ public sealed class SidebarEntry : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
+public sealed class RecycleBinNote
+{
+    public long Id { get; init; }
+    public string RepoPath { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Body { get; init; } = "";
+    public DateTime CreatedUtc { get; init; }
+    public DateTime UpdatedUtc { get; init; }
+    public DateTime DeletedUtc { get; init; }
+
+    public bool HasBody => !string.IsNullOrWhiteSpace(Body);
+
+    public string DisplayTitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Title)) return Title;
+            var firstLine = Body.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0);
+            if (!string.IsNullOrEmpty(firstLine))
+                return firstLine.Length > 50 ? firstLine[..50] + "…" : firstLine;
+            return "Untitled";
+        }
+    }
+
+    public string SourceLabel
+    {
+        get
+        {
+            if (RepoNotes.Services.Database.IsVaultPersonalRepoPath(RepoPath)) return "Vault · Personal";
+            if (RepoNotes.Services.Database.IsVaultProjectsRepoPath(RepoPath))
+            {
+                var sub = RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+                return string.IsNullOrWhiteSpace(sub) ? "Vault · Projects" : $"Vault · {Path.GetFileName(sub.TrimEnd('\\', '/'))}";
+            }
+            if (RepoNotes.Services.Database.IsVaultWorkRepoPath(RepoPath)) return "Vault · Work";
+            if (RepoNotes.Services.Database.IsWorkRepoPath(RepoPath))
+            {
+                var tab = RepoNotes.Services.Database.GetTabNameForScope(NoteScope.Work, RepoPath);
+                return string.IsNullOrWhiteSpace(tab) ? "Work Notebook" : $"Work · {tab}";
+            }
+            if (RepoNotes.Services.Database.IsProjectsRepoPath(RepoPath))
+            {
+                var unwrapped = RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+                var leaf = string.IsNullOrWhiteSpace(unwrapped) || string.Equals(unwrapped, RepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
+                    ? "General"
+                    : Path.GetFileName(unwrapped.TrimEnd('\\', '/'));
+                return $"Projects · {leaf}";
+            }
+            var personalTab = RepoNotes.Services.Database.GetTabNameForScope(NoteScope.Personal, RepoPath);
+            return string.IsNullOrWhiteSpace(personalTab) ? "Personal Notebook" : $"Personal · {personalTab}";
+        }
+    }
+
+    public string DeletedText => "Deleted " + DeletedUtc.ToLocalTime().ToString("MMM d, yyyy h:mm tt");
+
+    private string EffectiveRepoPath => RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+    public Brush AccentBrush => RepoColors.For(EffectiveRepoPath).accent;
+    public Brush ChipBrush => RepoColors.For(EffectiveRepoPath).chip;
+    public Brush CardBrush => RepoColors.For(EffectiveRepoPath).card;
+}
+

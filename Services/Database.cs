@@ -11,6 +11,17 @@ namespace RepoNotes.Services;
 public sealed class Database
 {
     public sealed record SyncResult(bool HasChanges, List<NoteVM>? Notes);
+    public sealed record RecycleBinPage(
+        List<RecycleBinNote> Notes,
+        int TotalCount,
+        int RetentionDays,
+        bool HasMore,
+        int OlderCount,
+        DateTimeOffset? NextBeforeUtc,
+        long? NextBeforeId);
+
+    public const int DefaultRecycleBinRetentionDays = 365;
+    public const string RecycleBinRetentionSettingKey = "recycle_bin_retention_days";
 
     private readonly SqliteConnection _c;
     private readonly object _lock = new();
@@ -189,6 +200,16 @@ public sealed class Database
         NoteScope.VaultWork => IsVaultWorkRepoPath(repoPath),
         _ => false
     };
+
+    public static NoteScope ScopeForRepoPath(string? repoPath)
+    {
+        if (IsVaultPersonalRepoPath(repoPath)) return NoteScope.VaultPersonal;
+        if (IsVaultProjectsRepoPath(repoPath)) return NoteScope.VaultProjects;
+        if (IsVaultWorkRepoPath(repoPath)) return NoteScope.VaultWork;
+        if (IsWorkRepoPath(repoPath)) return NoteScope.Work;
+        if (IsProjectsRepoPath(repoPath)) return NoteScope.Projects;
+        return NoteScope.Personal;
+    }
 
     private void EnsureScopeRepoPath(NoteVM n)
     {
@@ -1283,6 +1304,102 @@ public sealed class Database
         await remote.PublishRepositoriesAsync(repositoryPaths).ConfigureAwait(false);
         SetSetting("last_published_repos", signature);
         LastRemoteError = "";
+    }
+
+    public int GetCachedRecycleBinRetentionDays()
+    {
+        var raw = GetSetting(RecycleBinRetentionSettingKey);
+        return int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var days)
+            ? Math.Max(0, days)
+            : DefaultRecycleBinRetentionDays;
+    }
+
+    public async Task<int> GetRecycleBinRetentionDaysAsync(CancellationToken ct = default)
+    {
+        using var remote = CreateRemoteClient();
+        if (remote == null) return GetCachedRecycleBinRetentionDays();
+
+        var settings = await remote.GetServerSettingsAsync(ct).ConfigureAwait(false);
+        var days = Math.Max(0, settings.RecycleBinRetentionDays);
+        SetSetting(RecycleBinRetentionSettingKey, days.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return days;
+    }
+
+    public async Task<int> SetRecycleBinRetentionDaysAsync(int days, CancellationToken ct = default)
+    {
+        if (days < 0 || days > 36500)
+            throw new ArgumentOutOfRangeException(nameof(days), "Retention days must be between 0 (indefinite) and 36500.");
+
+        using var remote = CreateRemoteClient();
+        if (remote != null)
+        {
+            var saved = await remote.UpdateServerSettingsAsync(days, ct).ConfigureAwait(false);
+            days = Math.Max(0, saved.RecycleBinRetentionDays);
+        }
+
+        SetSetting(RecycleBinRetentionSettingKey, days.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return days;
+    }
+
+    public async Task<RecycleBinPage> GetRecycleBinPageAsync(
+        int windowDays = 30,
+        DateTimeOffset? beforeUtc = null,
+        long? beforeId = null,
+        int limit = 100,
+        CancellationToken ct = default)
+    {
+        using var remote = CreateRemoteClient()
+            ?? throw new InvalidOperationException("Configure the Server Notes API URL and key in Settings to view the Recycle Bin.");
+        var dto = await remote.GetRecycleBinAsync(windowDays, beforeUtc, beforeId, limit, ct).ConfigureAwait(false);
+        var retentionDays = Math.Max(0, dto.RetentionDays);
+        SetSetting(RecycleBinRetentionSettingKey, retentionDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var notes = dto.Notes.Select(n => new RecycleBinNote
+        {
+            Id = n.Id,
+            RepoPath = n.RepoPath ?? "",
+            Title = n.Title ?? "",
+            Body = n.Body ?? "",
+            CreatedUtc = n.CreatedUtc.UtcDateTime,
+            UpdatedUtc = n.UpdatedUtc.UtcDateTime,
+            DeletedUtc = n.DeletedUtc.UtcDateTime
+        }).ToList();
+
+        return new RecycleBinPage(
+            notes,
+            dto.TotalCount,
+            retentionDays,
+            dto.HasMore,
+            dto.OlderCount,
+            dto.NextBeforeUtc,
+            dto.NextBeforeId);
+    }
+
+    public async Task<NoteVM> RestoreRecycleBinNoteAsync(long id, CancellationToken ct = default)
+    {
+        using var remote = CreateRemoteClient()
+            ?? throw new InvalidOperationException("Configure the Server Notes API URL and key in Settings first.");
+        var restored = await remote.RestoreRecycleBinNoteAsync(id, ct).ConfigureAwait(false);
+        return NoteVM.FromDb(
+            restored.Id,
+            restored.RepoPath ?? "",
+            restored.Title ?? "",
+            restored.Body ?? "",
+            restored.CreatedUtc.UtcDateTime,
+            restored.UpdatedUtc.UtcDateTime);
+    }
+
+    public async Task PermanentlyDeleteRecycleBinNoteAsync(long id, CancellationToken ct = default)
+    {
+        using var remote = CreateRemoteClient()
+            ?? throw new InvalidOperationException("Configure the Server Notes API URL and key in Settings first.");
+        await remote.PermanentlyDeleteRecycleBinNoteAsync(id, ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> EmptyRecycleBinAsync(CancellationToken ct = default)
+    {
+        using var remote = CreateRemoteClient()
+            ?? throw new InvalidOperationException("Configure the Server Notes API URL and key in Settings first.");
+        return await remote.EmptyRecycleBinAsync(ct).ConfigureAwait(false);
     }
 
     private NotesApiClient? CreateRemoteClient()

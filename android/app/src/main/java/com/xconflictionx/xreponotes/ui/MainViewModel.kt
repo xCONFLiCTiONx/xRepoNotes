@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -113,6 +114,46 @@ class MainViewModel : ViewModel() {
     private val _notebookRefreshVersion = MutableStateFlow(0)
     val notebookRefreshVersion: StateFlow<Int> = _notebookRefreshVersion.asStateFlow()
 
+    private val _recycleBinRetentionDays = MutableStateFlow(NotesSyncEngine.DEFAULT_RECYCLE_BIN_RETENTION_DAYS)
+    val recycleBinRetentionDays: StateFlow<Int> = _recycleBinRetentionDays.asStateFlow()
+
+    private val _isSavingRetention = MutableStateFlow(false)
+    val isSavingRetention: StateFlow<Boolean> = _isSavingRetention.asStateFlow()
+
+    private val _recycleBinNotes = MutableStateFlow<List<NotesSyncEngine.RecycleBinNote>>(emptyList())
+    val recycleBinNotes: StateFlow<List<NotesSyncEngine.RecycleBinNote>> = _recycleBinNotes.asStateFlow()
+
+    private val _recycleBinTotalCount = MutableStateFlow(0)
+    val recycleBinTotalCount: StateFlow<Int> = _recycleBinTotalCount.asStateFlow()
+
+    private val _recycleBinOlderCount = MutableStateFlow(0)
+    val recycleBinOlderCount: StateFlow<Int> = _recycleBinOlderCount.asStateFlow()
+
+    private val _recycleBinHasMore = MutableStateFlow(false)
+    val recycleBinHasMore: StateFlow<Boolean> = _recycleBinHasMore.asStateFlow()
+
+    private val _isLoadingRecycleBin = MutableStateFlow(false)
+    val isLoadingRecycleBin: StateFlow<Boolean> = _isLoadingRecycleBin.asStateFlow()
+
+    private val _isLoadingMoreRecycleBin = MutableStateFlow(false)
+    val isLoadingMoreRecycleBin: StateFlow<Boolean> = _isLoadingMoreRecycleBin.asStateFlow()
+
+    private val _recycleBinError = MutableStateFlow<String?>(null)
+    val recycleBinError: StateFlow<String?> = _recycleBinError.asStateFlow()
+
+    private var recycleBinNextBeforeUtc: String? = null
+    private var recycleBinNextBeforeId: Long? = null
+
+    init {
+        viewModelScope.launch {
+            NotebookSyncEngine.syncCompletedVersion
+                .drop(1)
+                .collect {
+                    _notebookRefreshVersion.value += 1
+                }
+        }
+    }
+
     private val _fileEditorOpenRequestVersion = MutableStateFlow(0)
     val fileEditorOpenRequestVersion: StateFlow<Int> = _fileEditorOpenRequestVersion.asStateFlow()
 
@@ -154,6 +195,10 @@ class MainViewModel : ViewModel() {
             _serverUrl.value = savedUrl
         }
         _apiKey.value = ApiKeyStore.read(context).orEmpty()
+        _recycleBinRetentionDays.value = prefs.getInt(
+            NotesSyncEngine.PREF_KEY_RECYCLE_BIN_RETENTION_DAYS,
+            NotesSyncEngine.DEFAULT_RECYCLE_BIN_RETENTION_DAYS
+        ).coerceAtLeast(0)
         _aiServerUrl.value = prefs.getString(AiFormatter.PREF_KEY_AI_URL, null)
             ?.takeIf { it.isNotBlank() } ?: AiFormatter.DEFAULT_AI_SERVER_URL
         _aiModel.value = prefs.getString(AiFormatter.PREF_KEY_AI_MODEL, null)
@@ -167,8 +212,9 @@ class MainViewModel : ViewModel() {
 
             refreshLocalNotes(context)
 
-            // Auto sync with xRepoNotes
+            // Auto sync with xRepoNotes and refresh server retention settings
             syncNotesInternal(context, silent = true)
+            loadServerSettings(context, silent = true)
         }
     }
 
@@ -346,7 +392,6 @@ class MainViewModel : ViewModel() {
             }
             is SyncResult.Success -> {
                 if (result.hasChanges) {
-                    _notebookRefreshVersion.value += 1
                     refreshLocalNotes(context)
                     val currentActive = _activeRepoNote.value
                     if (currentActive != null) {
@@ -361,16 +406,140 @@ class MainViewModel : ViewModel() {
                             _textFieldValue.value = TextFieldValue(updated.body)
                         }
                     }
+                } else if (force) {
+                    refreshLocalNotes(context)
+                    _notebookRefreshVersion.value += 1
                 }
                 if (!silent) {
                     _statusMessage.value = "Sync Successful: ${result.message}"
                 }
+                loadServerSettings(context, silent = true)
             }
             is SyncResult.Failure -> {
                 NotesSyncScheduler.enqueueImmediate(context)
                 if (!silent) {
                     _statusMessage.value = "Sync queued for retry: ${result.errorMessage}"
                 }
+            }
+        }
+    }
+
+    fun loadServerSettings(context: Context, silent: Boolean = true) {
+        val url = _serverUrl.value
+        val key = _apiKey.value
+        if (url.isBlank() || key.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val days = NotesSyncEngine.getServerSettings(context, url, key)
+                _recycleBinRetentionDays.value = days
+            } catch (e: Exception) {
+                if (!silent) {
+                    _statusMessage.value = "Could not load server settings: ${e.localizedMessage ?: "Unknown error"}"
+                }
+            }
+        }
+    }
+
+    fun updateRecycleBinRetentionDays(context: Context, days: Int) {
+        val clamped = days.coerceIn(0, 36500)
+        viewModelScope.launch {
+            _isSavingRetention.value = true
+            try {
+                val saved = NotesSyncEngine.updateServerSettings(context, clamped, _serverUrl.value, _apiKey.value)
+                _recycleBinRetentionDays.value = saved
+                _statusMessage.value = if (saved == 0) {
+                    "Recycle Bin retention set to indefinitely"
+                } else {
+                    "Recycle Bin retention set to $saved day(s)"
+                }
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not save retention: ${e.localizedMessage ?: "Check server connection"}"
+            } finally {
+                _isSavingRetention.value = false
+            }
+        }
+    }
+
+    fun loadRecycleBin(context: Context, loadMore: Boolean = false) {
+        if (loadMore && (_isLoadingRecycleBin.value || _isLoadingMoreRecycleBin.value || !_recycleBinHasMore.value)) return
+        if (!loadMore && _isLoadingRecycleBin.value) return
+
+        viewModelScope.launch {
+            if (loadMore) _isLoadingMoreRecycleBin.value = true
+            else _isLoadingRecycleBin.value = true
+            _recycleBinError.value = null
+
+            try {
+                val page = NotesSyncEngine.getRecycleBinPage(
+                    context = context,
+                    windowDays = 30,
+                    beforeUtc = if (loadMore) recycleBinNextBeforeUtc else null,
+                    beforeId = if (loadMore) recycleBinNextBeforeId else null,
+                    limit = 100,
+                    serverUrlInput = _serverUrl.value,
+                    apiKeyInput = _apiKey.value
+                )
+                if (loadMore) {
+                    val existingIds = _recycleBinNotes.value.map { it.id }.toSet()
+                    _recycleBinNotes.value = _recycleBinNotes.value + page.notes.filter { it.id !in existingIds }
+                } else {
+                    _recycleBinNotes.value = page.notes
+                }
+                _recycleBinTotalCount.value = page.totalCount
+                _recycleBinOlderCount.value = page.olderCount
+                _recycleBinHasMore.value = page.hasMore
+                _recycleBinRetentionDays.value = page.retentionDays
+                recycleBinNextBeforeUtc = page.nextBeforeUtc
+                recycleBinNextBeforeId = page.nextBeforeId
+            } catch (e: Exception) {
+                _recycleBinError.value = e.localizedMessage ?: "Could not load Recycle Bin"
+            } finally {
+                _isLoadingRecycleBin.value = false
+                _isLoadingMoreRecycleBin.value = false
+            }
+        }
+    }
+
+    fun restoreFromRecycleBin(context: Context, note: NotesSyncEngine.RecycleBinNote) {
+        viewModelScope.launch {
+            try {
+                NotesSyncEngine.restoreRecycleBinNote(context, note.id, _serverUrl.value, _apiKey.value)
+                _recycleBinNotes.value = _recycleBinNotes.value.filterNot { it.id == note.id }
+                _recycleBinTotalCount.value = (_recycleBinTotalCount.value - 1).coerceAtLeast(0)
+                _statusMessage.value = "Restored note: ${note.displayTitle}"
+                syncNotesInternal(context, silent = true, force = true)
+            } catch (e: Exception) {
+                _statusMessage.value = "Restore failed: ${e.localizedMessage ?: "Unknown error"}"
+            }
+        }
+    }
+
+    fun permanentlyDeleteFromRecycleBin(context: Context, note: NotesSyncEngine.RecycleBinNote) {
+        viewModelScope.launch {
+            try {
+                NotesSyncEngine.permanentlyDeleteRecycleBinNote(context, note.id, _serverUrl.value, _apiKey.value)
+                _recycleBinNotes.value = _recycleBinNotes.value.filterNot { it.id == note.id }
+                _recycleBinTotalCount.value = (_recycleBinTotalCount.value - 1).coerceAtLeast(0)
+                _statusMessage.value = "Permanently deleted: ${note.displayTitle}"
+            } catch (e: Exception) {
+                _statusMessage.value = "Delete failed: ${e.localizedMessage ?: "Unknown error"}"
+            }
+        }
+    }
+
+    fun emptyRecycleBin(context: Context) {
+        viewModelScope.launch {
+            try {
+                NotesSyncEngine.emptyRecycleBin(context, _serverUrl.value, _apiKey.value)
+                _recycleBinNotes.value = emptyList()
+                _recycleBinTotalCount.value = 0
+                _recycleBinOlderCount.value = 0
+                _recycleBinHasMore.value = false
+                recycleBinNextBeforeUtc = null
+                recycleBinNextBeforeId = null
+                _statusMessage.value = "Recycle Bin emptied"
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not empty Recycle Bin: ${e.localizedMessage ?: "Unknown error"}"
             }
         }
     }

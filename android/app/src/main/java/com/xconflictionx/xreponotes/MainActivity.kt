@@ -46,7 +46,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotesSyncScheduler.schedule(this)
-        NotesSyncScheduler.enqueueImmediate(this)
 
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)

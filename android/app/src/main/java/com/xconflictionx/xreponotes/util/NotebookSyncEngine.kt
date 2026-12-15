@@ -5,7 +5,9 @@ import com.xconflictionx.xreponotes.data.NotePage
 import com.xconflictionx.xreponotes.data.NoteSection
 import com.xconflictionx.xreponotes.data.Notebook
 import com.xconflictionx.xreponotes.data.NotebookStore
+import com.xconflictionx.xreponotes.data.PERSONAL_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.ProjectsNotebookStore
+import com.xconflictionx.xreponotes.data.TabStore
 import com.xconflictionx.xreponotes.data.VaultNotebookStore
 import com.xconflictionx.xreponotes.data.WorkNotebookStore
 import com.xconflictionx.xreponotes.data.NotesDatabaseHelper
@@ -28,6 +30,9 @@ import com.xconflictionx.xreponotes.data.isWorkRepoPath
 import com.xconflictionx.xreponotes.data.projectLabel
 import com.xconflictionx.xreponotes.data.workTabLabel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,6 +43,8 @@ import java.util.UUID
  */
 object NotebookSyncEngine {
     private val syncMutex = Mutex()
+    private val _syncCompletedVersion = MutableStateFlow(0)
+    val syncCompletedVersion: StateFlow<Int> = _syncCompletedVersion.asStateFlow()
 
     /**
      * True while the user is actively creating or editing a note in the UI.
@@ -361,15 +368,20 @@ object NotebookSyncEngine {
                 }
             }
 
-            // Preserve empty custom Personal tabs created by user if not already added
-            val existingTabTitles = personalSections.map { it.title.lowercase() }.toSet()
-            for (sec in normalizedPersonal.sections) {
-                if (sec.id != "general" && !sec.title.equals("General", true) && isPersonalRepoPath(sec.repoPath) && !isSpecialScopeRepoPath(sec.title)) {
-                    if (!existingTabTitles.contains(sec.title.lowercase())) {
-                        personalSections += sec
-                    }
-                }
-            }
+            // Preserve explicitly created empty custom Personal tabs, without resurrecting deleted synced notes.
+            val tabStore = TabStore(context)
+            val savedPersonalTabs = tabStore.getCustomTabs(PERSONAL_NOTEBOOK_REPO_PATH).map { it.lowercase() }.toSet()
+            personalSections += preserveEmptySections(
+                previousSections = normalizedPersonal.sections,
+                existingTitlesLower = personalSections.map { it.title.lowercase() }.toSet(),
+                savedTabTitlesLower = savedPersonalTabs,
+                isEligible = { sec ->
+                    sec.id != "general" && !sec.title.equals("General", true) &&
+                        isPersonalRepoPath(sec.repoPath) && !isSpecialScopeRepoPath(sec.title)
+                },
+                titleFor = { it.title },
+                normalizeEmptySection = { it.copy(pages = listOf(NotePage())) }
+            )
 
             val rebuiltPersonal = normalizedPersonal.copy(
                 title = "Personal Notebook",
@@ -408,17 +420,19 @@ object NotebookSyncEngine {
                 )
             }
 
-            val existingProjectTitles = projectSections.map { it.title.lowercase() }.toSet()
-            for (sec in projectsNotebook.sections) {
-                if (sec.id != "projects-general" &&
-                    !sec.title.equals("General", true) &&
-                    !sec.title.equals("Projects Notebook", true) &&
-                    !sec.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true) &&
-                    !existingProjectTitles.contains(sec.title.lowercase())
-                ) {
-                    projectSections += sec
-                }
-            }
+            projectSections += preserveEmptySections(
+                previousSections = projectsNotebook.sections,
+                existingTitlesLower = projectSections.map { it.title.lowercase() }.toSet(),
+                savedTabTitlesLower = emptySet(),
+                isEligible = { sec ->
+                    sec.id != "projects-general" &&
+                        !sec.title.equals("General", true) &&
+                        !sec.title.equals("Projects Notebook", true) &&
+                        !sec.repoPath.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)
+                },
+                titleFor = { it.title },
+                normalizeEmptySection = { it.copy(pages = listOf(NotePage())) }
+            )
 
             val rebuiltProjects = projectsNotebook.copy(
                 title = "Projects Notebook",
@@ -450,16 +464,21 @@ object NotebookSyncEngine {
                 }
             }
 
-            val existingWorkTabTitles = workSections.map { it.title.lowercase() }.toSet()
-            for (sec in workNotebook.sections) {
-                val tabTitle = workTabLabel(sec.repoPath.ifBlank { sec.title })
-                if (sec.id != "work-general" &&
-                    !tabTitle.equals("General", true) &&
-                    !existingWorkTabTitles.contains(tabTitle.lowercase())
-                ) {
-                    workSections += sec.copy(title = tabTitle, repoPath = encodeWorkTabRepoPath(tabTitle))
+            val savedWorkTabs = tabStore.getCustomTabs(WORK_NOTEBOOK_REPO_PATH).map { it.lowercase() }.toSet()
+            workSections += preserveEmptySections(
+                previousSections = workNotebook.sections,
+                existingTitlesLower = workSections.map { it.title.lowercase() }.toSet(),
+                savedTabTitlesLower = savedWorkTabs,
+                isEligible = { sec ->
+                    val tabTitle = workTabLabel(sec.repoPath.ifBlank { sec.title })
+                    sec.id != "work-general" && !tabTitle.equals("General", true)
+                },
+                titleFor = { sec -> workTabLabel(sec.repoPath.ifBlank { sec.title }) },
+                normalizeEmptySection = { sec ->
+                    val tabTitle = workTabLabel(sec.repoPath.ifBlank { sec.title })
+                    sec.copy(title = tabTitle, repoPath = encodeWorkTabRepoPath(tabTitle), pages = listOf(NotePage()))
                 }
-            }
+            )
 
             val rebuiltWork = workNotebook.copy(
                 title = "Work Notebook",
@@ -503,9 +522,33 @@ object NotebookSyncEngine {
                 projectsStore.save(rebuiltProjects)
                 workStore.save(rebuiltWork)
                 vaultStore.save(rebuiltVault)
+                _syncCompletedVersion.value += 1
             }
             result.copy(hasChanges = hasChanges)
         }
+    }
+
+    internal fun preserveEmptySections(
+        previousSections: List<NoteSection>,
+        existingTitlesLower: Set<String>,
+        savedTabTitlesLower: Set<String>,
+        isEligible: (NoteSection) -> Boolean,
+        titleFor: (NoteSection) -> String,
+        normalizeEmptySection: (NoteSection) -> NoteSection
+    ): List<NoteSection> {
+        val preserved = mutableListOf<NoteSection>()
+        val seen = existingTitlesLower.toMutableSet()
+        for (sec in previousSections) {
+            if (!isEligible(sec)) continue
+            val titleLower = titleFor(sec).lowercase()
+            if (titleLower.isBlank() || titleLower in seen) continue
+            val hasOnlyLocalBlankPlaceholders = sec.pages.all { it.pcId == 0L && it.content.isBlank() }
+            if (titleLower in savedTabTitlesLower || hasOnlyLocalBlankPlaceholders) {
+                preserved += normalizeEmptySection(sec)
+                seen += titleLower
+            }
+        }
+        return preserved
     }
 
     private fun RepoNote.toPage(): NotePage {

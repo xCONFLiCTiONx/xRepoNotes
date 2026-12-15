@@ -44,6 +44,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -60,11 +61,12 @@ import com.xconflictionx.xreponotes.ui.theme.projectChipColor
 import com.xconflictionx.xreponotes.ui.theme.workNoteAccentColor
 import com.xconflictionx.xreponotes.util.NoteImageStore
 import com.xconflictionx.xreponotes.util.NotebookSyncEngine
+import com.xconflictionx.xreponotes.util.NotesSyncEngine
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Destination { NOTES, FILE_EDITOR, SETTINGS }
+private enum class Destination { NOTES, RECYCLE_BIN, FILE_EDITOR, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -93,6 +95,15 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     val isTestingAiConnection by viewModel.isTestingAiConnection.collectAsState()
     val isFormattingAi by viewModel.isFormattingAi.collectAsState()
     val aiDialogInfo by viewModel.aiDialogInfo.collectAsState()
+    val recycleBinRetentionDays by viewModel.recycleBinRetentionDays.collectAsState()
+    val isSavingRetention by viewModel.isSavingRetention.collectAsState()
+    val recycleBinNotes by viewModel.recycleBinNotes.collectAsState()
+    val recycleBinTotalCount by viewModel.recycleBinTotalCount.collectAsState()
+    val recycleBinOlderCount by viewModel.recycleBinOlderCount.collectAsState()
+    val recycleBinHasMore by viewModel.recycleBinHasMore.collectAsState()
+    val isLoadingRecycleBin by viewModel.isLoadingRecycleBin.collectAsState()
+    val isLoadingMoreRecycleBin by viewModel.isLoadingMoreRecycleBin.collectAsState()
+    val recycleBinError by viewModel.recycleBinError.collectAsState()
 
     val store = remember { NotebookStore(context) }
     val projectsStore = remember { ProjectsNotebookStore(context) }
@@ -134,6 +145,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     var selectedTab by remember { mutableStateOf("General") }
     var noteOpen by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<NotePage?>(null) }
+    var recycleBinSearch by remember { mutableStateOf("") }
+    var permanentDeleteTarget by remember { mutableStateOf<NotesSyncEngine.RecycleBinNote?>(null) }
+    var showEmptyRecycleBinConfirm by remember { mutableStateOf(false) }
+    var localMutationVersion by remember { mutableIntStateOf(0) }
 
     val preferences = remember { context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE) }
     val legacyPreferences = remember { context.getSharedPreferences("xtexteditor_prefs", Context.MODE_PRIVATE) }
@@ -148,16 +163,21 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     var aiKeyVisible by remember { mutableStateOf(false) }
     var aiModelMenuExpanded by remember { mutableStateOf(false) }
     var undoAiState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var retentionDaysDraft by remember { mutableStateOf(recycleBinRetentionDays.toString()) }
 
     LaunchedEffect(serverUrl) { serverUrlDraft = serverUrl }
     LaunchedEffect(apiKey) { apiKeyDraft = apiKey }
+    LaunchedEffect(recycleBinRetentionDays) { retentionDaysDraft = recycleBinRetentionDays.toString() }
     LaunchedEffect(aiServerUrl) { aiUrlDraft = aiServerUrl }
     LaunchedEffect(aiModel) { aiModelDraft = aiModel }
     LaunchedEffect(aiApiKey) { aiKeyDraft = aiApiKey }
 
     LaunchedEffect(destination) {
-        if (destination == Destination.SETTINGS && aiModels.isEmpty() && (aiServerUrl.isNotBlank() || aiApiKey.isNotBlank())) {
-            viewModel.fetchAiModels(aiServerUrl, aiApiKey, silent = true)
+        if (destination == Destination.SETTINGS) {
+            viewModel.loadServerSettings(context, silent = true)
+            if (aiModels.isEmpty() && (aiServerUrl.isNotBlank() || aiApiKey.isNotBlank())) {
+                viewModel.fetchAiModels(aiServerUrl, aiApiKey, silent = true)
+            }
         }
     }
 
@@ -186,7 +206,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         all.firstOrNull { it.title.equals(VaultNotebookStore.VAULT_TITLE, true) }?.let(vaultStore::save)
     }
 
-    fun mutate(transform: (List<Notebook>) -> List<Notebook>) { notebooks = transform(notebooks) }
+    fun mutate(transform: (List<Notebook>) -> List<Notebook>) {
+        notebooks = transform(notebooks)
+        localMutationVersion += 1
+    }
 
     fun savePage(title: String = pageTitle, body: String = pageContent) {
         pageTitle = title
@@ -393,6 +416,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         if (notebookRefreshVersion > 0) {
             if (isActivelyEditing) return@LaunchedEffect
 
+            viewModel.refreshLocalNotes(context)
             val currentNotebookTitle = notebook.title
             val currentSectionRepoPath = section.repoPath
             val currentPageId = page.id
@@ -421,13 +445,19 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                 pageId = fallback.id
                 pageTitle = fallback.title
                 pageContent = fallback.content
+            } else {
+                // Currently open page was deleted on another device
+                noteOpen = false
+                previewMode = true
             }
         }
     }
 
-    LaunchedEffect(notebooks) {
-        delay(400)
-        persistNotebooks(notebooks)
+    LaunchedEffect(localMutationVersion) {
+        if (localMutationVersion > 0) {
+            delay(400)
+            persistNotebooks(notebooks)
+        }
     }
 
     LaunchedEffect(fontSize) {
@@ -678,6 +708,18 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                         icon = { Icon(Icons.Default.Lock, null) }
                     )
                     NavigationDrawerItem(
+                        label = { Text("Recycle Bin") },
+                        selected = destination == Destination.RECYCLE_BIN,
+                        onClick = {
+                            destination = Destination.RECYCLE_BIN
+                            noteOpen = false
+                            recycleBinSearch = ""
+                            closeDrawer()
+                            viewModel.loadRecycleBin(context, loadMore = false)
+                        },
+                        icon = { Icon(Icons.Default.DeleteOutline, null) }
+                    )
+                    NavigationDrawerItem(
                         label = { Text("File Editor") },
                         selected = destination == Destination.FILE_EDITOR,
                         onClick = {
@@ -713,6 +755,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                     Text(
                         when (destination) {
                             Destination.NOTES -> "Notes"
+                            Destination.RECYCLE_BIN -> "Recycle Bin"
                             Destination.FILE_EDITOR -> "File Editor"
                             Destination.SETTINGS -> "Settings"
                         },
@@ -721,9 +764,19 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                     )
                 },
                 actions = {
-                    IconButton(onClick = { syncNow() }, enabled = !syncing) {
-                        if (syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.Default.Sync, "Sync notes")
+                    val refreshBusy = if (destination == Destination.RECYCLE_BIN) isLoadingRecycleBin else syncing
+                    IconButton(
+                        onClick = {
+                            if (destination == Destination.RECYCLE_BIN) {
+                                viewModel.loadRecycleBin(context, loadMore = false)
+                            } else {
+                                syncNow()
+                            }
+                        },
+                        enabled = !refreshBusy
+                    ) {
+                        if (refreshBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Sync, if (destination == Destination.RECYCLE_BIN) "Refresh Recycle Bin" else "Sync notes")
                     }
                     when (destination) {
                         Destination.NOTES -> {
@@ -741,6 +794,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                             }
                             IconButton(onClick = { dialog = "search" }) { Icon(Icons.Default.Search, "Search notes") }
                         }
+                        Destination.RECYCLE_BIN -> Unit
                         Destination.FILE_EDITOR -> {
                             IconButton(
                                 onClick = {
@@ -1239,6 +1293,249 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                             }
                         }
                     }
+                    Destination.RECYCLE_BIN -> {
+                        val filteredRecycled = remember(recycleBinNotes, recycleBinSearch) {
+                            val q = recycleBinSearch.trim()
+                            if (q.isEmpty()) recycleBinNotes
+                            else recycleBinNotes.filter {
+                                it.title.contains(q, true) ||
+                                    it.body.contains(q, true) ||
+                                    it.sourceLabel.contains(q, true)
+                            }
+                        }
+
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .imePadding()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        if (recycleBinTotalCount == 0) "Recycle Bin is empty"
+                                        else if (recycleBinNotes.size < recycleBinTotalCount)
+                                            "Showing ${recycleBinNotes.size} of $recycleBinTotalCount deleted notes"
+                                        else "$recycleBinTotalCount deleted note${if (recycleBinTotalCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (recycleBinRetentionDays == 0) "Kept indefinitely on server"
+                                        else "Auto-deleted after $recycleBinRetentionDays day${if (recycleBinRetentionDays == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showEmptyRecycleBinConfirm = true },
+                                    enabled = recycleBinTotalCount > 0 && !isLoadingRecycleBin
+                                ) {
+                                    Text(
+                                        "Empty",
+                                        color = if (recycleBinTotalCount > 0 && !isLoadingRecycleBin)
+                                            MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = recycleBinSearch,
+                                onValueChange = { recycleBinSearch = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Search loaded recycled notes") },
+                                singleLine = true,
+                                trailingIcon = if (recycleBinSearch.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { recycleBinSearch = "" }) {
+                                            Icon(Icons.Default.Close, "Clear search")
+                                        }
+                                    }
+                                } else null
+                            )
+
+                            if (recycleBinError != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            recycleBinError ?: "",
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { viewModel.loadRecycleBin(context, loadMore = false) }) {
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isLoadingRecycleBin && recycleBinNotes.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else if (filteredRecycled.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            when {
+                                                recycleBinSearch.isNotBlank() -> "No matching recycled notes"
+                                                recycleBinOlderCount > 0 -> "No deleted notes in the last 30 days"
+                                                else -> "Recycle Bin is empty"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            when {
+                                                recycleBinOlderCount > 0 -> "$recycleBinOlderCount older deleted note${if (recycleBinOlderCount == 1) "" else "s"} available."
+                                                recycleBinSearch.isNotBlank() -> "Try clearing your search filter."
+                                                else -> "Deleted notes will appear here so you can restore them."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (recycleBinHasMore) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.loadRecycleBin(context, loadMore = true) },
+                                                enabled = !isLoadingMoreRecycleBin
+                                            ) {
+                                                if (isLoadingMoreRecycleBin) {
+                                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(Modifier.width(8.dp))
+                                                }
+                                                Text(
+                                                    if (recycleBinOlderCount > 0) "Load older 30 days ($recycleBinOlderCount older)"
+                                                    else "Load older 30 days"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(filteredRecycled, key = { it.id }) { item ->
+                                        val accent = projectAccentColor(item.repoPath)
+                                        val cardColor = projectCardColor(item.repoPath)
+                                        val chipColor = projectChipColor(item.repoPath)
+                                        val previewText = remember(item.body) {
+                                            val stripped = NoteImageStore.stripInternalImageMarkdown(item.body)
+                                            renderMarkdownCardPreview(stripped)
+                                        }
+
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = CardDefaults.cardColors(containerColor = cardColor),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Column {
+                                                Box(Modifier.fillMaxWidth().height(3.dp).background(accent))
+                                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(
+                                                        Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Surface(color = chipColor, shape = RoundedCornerShape(50)) {
+                                                            Text(
+                                                                item.sourceLabel,
+                                                                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = accent,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Text(
+                                                            item.formattedDeletedDate,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    if (item.title.isNotBlank()) {
+                                                        Text(
+                                                            item.title,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (previewText.text.isNotBlank()) {
+                                                        Text(
+                                                            text = previewText,
+                                                            maxLines = 4,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            "Empty note",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Row(
+                                                        Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        TextButton(onClick = { permanentDeleteTarget = item }) {
+                                                            Text("Delete forever", color = MaterialTheme.colorScheme.error)
+                                                        }
+                                                        Spacer(Modifier.width(8.dp))
+                                                        FilledTonalButton(onClick = { viewModel.restoreFromRecycleBin(context, item) }) {
+                                                            Icon(Icons.Default.RestoreFromTrash, null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(6.dp))
+                                                            Text("Restore")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (recycleBinHasMore) {
+                                        item(key = "load-older-footer") {
+                                            Box(
+                                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.loadRecycleBin(context, loadMore = true) },
+                                                    enabled = !isLoadingMoreRecycleBin
+                                                ) {
+                                                    if (isLoadingMoreRecycleBin) {
+                                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                        Spacer(Modifier.width(8.dp))
+                                                    }
+                                                    Text(
+                                                        if (recycleBinOlderCount > 0) "Load older 30 days ($recycleBinOlderCount older)"
+                                                        else "Load older 30 days"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Destination.FILE_EDITOR -> {
                         Column(
                             Modifier
@@ -1378,6 +1675,59 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                 Icon(Icons.Default.Sync, null)
                                 Spacer(Modifier.width(8.dp))
                                 Text(if (syncing) "Syncing…" else "Sync now")
+                            }
+                            Divider()
+                            Text("Recycle Bin", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Deleted notes are stored in the Server Recycle Bin before automatic cleanup. 0 keeps deleted notes indefinitely (default: 365 days / 1 year). Synced across PC and Android.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = retentionDaysDraft,
+                                onValueChange = { input ->
+                                    if (input.all { it.isDigit() } && input.length <= 5) {
+                                        retentionDaysDraft = input
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Retention (days, 0 = indefinitely)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(30 to "30d", 90 to "90d", 365 to "1 year", 0 to "Forever").forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = retentionDaysDraft == days.toString(),
+                                        onClick = { retentionDaysDraft = days.toString() },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val parsed = retentionDaysDraft.toIntOrNull()
+                                    if (parsed == null || parsed < 0 || parsed > 36500) {
+                                        Toast.makeText(context, "Enter a number between 0 and 36500", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        viewModel.updateRecycleBinRetentionDays(context, parsed)
+                                    }
+                                },
+                                enabled = !isSavingRetention,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isSavingRetention) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Saving retention…")
+                                } else {
+                                    Text("Save retention")
+                                }
                             }
                             Divider()
                             Text("AI Configuration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -1537,7 +1887,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete note?") },
-            text = { Text("This note will be deleted from xRepoNotes and removed from this device after sync.") },
+            text = { Text("This note will be moved to the Recycle Bin on the server.") },
             confirmButton = {
                 TextButton(onClick = {
                     val updated = notebooks.map { nb ->
@@ -1555,6 +1905,37 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (permanentDeleteTarget != null) {
+        val target = permanentDeleteTarget!!
+        AlertDialog(
+            onDismissRequest = { permanentDeleteTarget = null },
+            title = { Text("Delete permanently?") },
+            text = { Text("“${target.displayTitle}” will be permanently deleted from the Server Recycle Bin and cannot be recovered.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.permanentlyDeleteFromRecycleBin(context, target)
+                    permanentDeleteTarget = null
+                }) { Text("Delete forever", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { permanentDeleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showEmptyRecycleBinConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyRecycleBinConfirm = false },
+            title = { Text("Empty Recycle Bin?") },
+            text = { Text("All $recycleBinTotalCount note(s) in the Recycle Bin will be permanently deleted and cannot be recovered.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.emptyRecycleBin(context)
+                    showEmptyRecycleBinConfirm = false
+                }) { Text("Empty Recycle Bin", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { showEmptyRecycleBinConfirm = false }) { Text("Cancel") } }
         )
     }
 

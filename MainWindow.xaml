@@ -109,6 +109,54 @@
             </Border>
         </DataTemplate>
 
+        <DataTemplate x:Key="RecycleBinCard">
+            <Border Width="300" Height="275" Margin="0,0,12,12" CornerRadius="8" BorderThickness="1"
+                    Background="{Binding CardBrush}" BorderBrush="{StaticResource Border}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="3"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Border Background="{Binding AccentBrush}" CornerRadius="7,7,0,0"/>
+
+                    <DockPanel Grid.Row="1" Margin="10,6,6,0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Style="{StaticResource GhostButton}" Content="↩ Restore" ToolTip="Restore note to original notebook"
+                                    Foreground="{StaticResource Accent}" Padding="6,3" FontSize="11.5" Click="RestoreRecycledNote_Click"/>
+                            <Button Style="{StaticResource IconButton}" Content="&#xE74D;" ToolTip="Delete permanently"
+                                    Foreground="{StaticResource Danger}" Click="PermanentDeleteRecycledNote_Click" Padding="6"/>
+                        </StackPanel>
+                        <Border HorizontalAlignment="Left" CornerRadius="8" Padding="7,2" Background="{Binding ChipBrush}">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="6" Height="6" Fill="{Binding AccentBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding SourceLabel}" Foreground="{Binding AccentBrush}" FontWeight="SemiBold"
+                                           FontSize="11" MaxWidth="135" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                    </DockPanel>
+
+                    <Grid Grid.Row="2" Margin="8,4,6,2" Background="Transparent">
+                        <FlowDocumentScrollViewer Document="{Binding Body, Converter={StaticResource MarkdownToFlowDocumentConverter}}"
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled"
+                                                  IsToolBarVisible="False"
+                                                  IsSelectionEnabled="True"
+                                                  Focusable="True"
+                                                  RequestBringIntoView="CardViewer_RequestBringIntoView"/>
+                        <TextBlock Text="Empty note"
+                                   Style="{StaticResource Dim}"
+                                   FontStyle="Italic"
+                                   Margin="4,4,0,0"
+                                   Visibility="{Binding HasBody, Converter={StaticResource InverseBoolToVis}}"/>
+                    </Grid>
+
+                    <DockPanel Grid.Row="3" Margin="12,0,10,8">
+                        <TextBlock Text="{Binding DeletedText}" Style="{StaticResource Dim}" FontSize="10.5" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
         <DataTemplate x:Key="SidebarItem">
             <Grid ToolTip="{Binding Tip}">
                 <Grid.ColumnDefinitions>
@@ -146,7 +194,7 @@
                 </Grid>
                 <Button x:Name="SyncButton" Grid.Column="2" Content="⟳  Sync" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
                         VerticalAlignment="Center" Padding="10,6" Click="ManualSync_Click"/>
-                <Button Grid.Column="3" Content="＋  New note" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0"
+                <Button x:Name="NewNoteButton" Grid.Column="3" Content="＋  New note" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0"
                         VerticalAlignment="Center" Padding="12,6" Click="NewNote_Click"/>
                 <Button Grid.Column="4" Style="{StaticResource IconButton}" Content="&#xE713;" ToolTip="Settings"
                         VerticalAlignment="Center" Click="Settings_Click"/>
@@ -186,11 +234,18 @@
                                     <TextBlock Text="Work Notebook" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="VaultButton" HorizontalContentAlignment="Left" Padding="8,6" Click="VaultMode_Click"
+                            <Button x:Name="VaultButton" HorizontalContentAlignment="Left" Padding="8,6" Margin="0,0,0,4" Click="VaultMode_Click"
                                     ToolTip="Open Vault (private &amp; long-term notes)">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="🔒" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="Vault" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="RecycleBinButton" HorizontalContentAlignment="Left" Padding="8,6" Click="RecycleBinMode_Click"
+                                    ToolTip="Open Server Recycle Bin">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="🗑" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Recycle Bin" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -289,6 +344,46 @@
                     <StackPanel x:Name="EmptyState" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
                         <TextBlock Text="No notes here yet" FontSize="16" HorizontalAlignment="Center"/>
                         <TextBlock Text="Press “New note” to add one" Style="{StaticResource Dim}" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Recycle Bin -->
+                <Grid x:Name="RecycleBinRoot" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="20,16,20,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="RefreshRecycleBinButton" Content="⟳  Refresh" Style="{StaticResource GhostButton}"
+                                    Margin="0,0,8,0" Padding="10,6" Click="RefreshRecycleBin_Click"/>
+                            <Button x:Name="EmptyRecycleBinButton" Content="Empty Recycle Bin" Foreground="{StaticResource Danger}"
+                                    Padding="12,6" Click="EmptyRecycleBin_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Recycle Bin" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="RecycleBinCount" Style="{StaticResource Dim}" FontSize="12.5" Margin="10,0,0,2" VerticalAlignment="Bottom"/>
+                            <Border Margin="12,0,0,0" Padding="8,3" CornerRadius="10" Background="{StaticResource Bg2}" BorderBrush="{StaticResource Border}" BorderThickness="1" VerticalAlignment="Center">
+                                <TextBlock x:Name="RecycleBinRetentionText" Style="{StaticResource Dim}" FontSize="11.5" Text="Kept for 365 days"/>
+                            </Border>
+                        </StackPanel>
+                    </DockPanel>
+                    <ProgressBar x:Name="RecycleBinLoadingBar" Grid.Row="1" IsIndeterminate="True" Margin="20,0,20,4" Height="3" Visibility="Collapsed"/>
+                    <ScrollViewer x:Name="RecycleBinScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="12,4,12,16" SizeChanged="RecycleBinScroll_SizeChanged">
+                        <StackPanel>
+                            <ItemsControl x:Name="RecycleBinList" ItemTemplate="{StaticResource RecycleBinCard}" HorizontalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <StackPanel x:Name="LoadOlderRecycleBinPanel" HorizontalAlignment="Center" Margin="0,8,0,12" Visibility="Collapsed">
+                                <Button x:Name="LoadOlderRecycleBinButton" Content="Load older 30 days" Padding="16,8" Click="LoadOlderRecycleBin_Click"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <StackPanel x:Name="RecycleBinEmptyState" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
+                        <TextBlock x:Name="RecycleBinEmptyTitle" Text="Recycle Bin is empty" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="RecycleBinEmptySubtitle" Text="Deleted notes will appear here so you can restore them." Style="{StaticResource Dim}" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                        <Button x:Name="RecycleBinEmptyLoadOlderButton" Content="Load older 30 days" Margin="0,12,0,0" Padding="14,7" HorizontalAlignment="Center" Visibility="Collapsed" Click="LoadOlderRecycleBin_Click"/>
                     </StackPanel>
                 </Grid>
 

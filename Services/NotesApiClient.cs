@@ -174,6 +174,71 @@ internal sealed class NotesApiClient : IDisposable
             _ = await GetNotesAsync(null, ct).ConfigureAwait(false);
     }
 
+    public async Task<ServerSettingsDto> GetServerSettingsAsync(CancellationToken ct = default)
+    {
+        return await GetJsonAsync<ServerSettingsDto>("api/settings", ct).ConfigureAwait(false)
+            ?? new ServerSettingsDto(365);
+    }
+
+    public async Task<ServerSettingsDto> UpdateServerSettingsAsync(int recycleBinRetentionDays, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(
+            HttpMethod.Put,
+            "api/settings",
+            JsonContent.Create(new ServerSettingsDto(recycleBinRetentionDays), options: JsonOptions));
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<ServerSettingsDto>(JsonOptions, ct).ConfigureAwait(false)
+            ?? new ServerSettingsDto(recycleBinRetentionDays);
+    }
+
+    public async Task<RecycleBinPageDto> GetRecycleBinAsync(
+        int windowDays = 30,
+        DateTimeOffset? beforeUtc = null,
+        long? beforeId = null,
+        int limit = 100,
+        CancellationToken ct = default)
+    {
+        var query = new List<string>
+        {
+            $"windowDays={Math.Clamp(windowDays, 1, 3650)}",
+            $"limit={Math.Clamp(limit, 1, 500)}"
+        };
+        if (beforeUtc.HasValue)
+            query.Add($"beforeUtc={Uri.EscapeDataString(beforeUtc.Value.ToUniversalTime().ToString("O"))}");
+        if (beforeId.HasValue)
+            query.Add($"beforeId={beforeId.Value}");
+        var url = "api/recycle-bin?" + string.Join("&", query);
+        return await GetJsonAsync<RecycleBinPageDto>(url, ct).ConfigureAwait(false)
+            ?? new RecycleBinPageDto([], 0, 365, false, 0, null, null);
+    }
+
+    public async Task<ApiNote> RestoreRecycleBinNoteAsync(long id, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Post, $"api/recycle-bin/{id}/restore");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<ApiNote>(JsonOptions, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The notes API returned an empty restore response.");
+    }
+
+    public async Task PermanentlyDeleteRecycleBinNoteAsync(long id, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Delete, $"api/recycle-bin/{id}");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return;
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+    }
+
+    public async Task<int> EmptyRecycleBinAsync(CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Delete, "api/recycle-bin");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        return doc.RootElement.TryGetProperty("purged", out var purged) ? purged.GetInt32() : 0;
+    }
+
     public void Dispose() { }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response)
@@ -214,3 +279,23 @@ internal sealed class NoteConflictException : Exception
 {
     public NoteConflictException(string message) : base(message) { }
 }
+
+internal sealed record ServerSettingsDto(int RecycleBinRetentionDays);
+
+internal sealed record RecycleBinNoteDto(
+    long Id,
+    string RepoPath,
+    string Title,
+    string Body,
+    DateTimeOffset CreatedUtc,
+    DateTimeOffset UpdatedUtc,
+    DateTimeOffset DeletedUtc);
+
+internal sealed record RecycleBinPageDto(
+    List<RecycleBinNoteDto> Notes,
+    int TotalCount,
+    int RetentionDays,
+    bool HasMore,
+    int OlderCount,
+    DateTimeOffset? NextBeforeUtc,
+    long? NextBeforeId);

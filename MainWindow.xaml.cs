@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<NoteVM> _vaultPersonalNotes = [];
     private readonly ObservableCollection<NoteVM> _vaultProjectsNotes = [];
     private readonly ObservableCollection<NoteVM> _vaultWorkNotes = [];
+    private readonly ObservableCollection<RecycleBinNote> _recycleBinNotes = [];
 
     private readonly ObservableCollection<SidebarEntry> _entries = [];
     private readonly ObservableCollection<SidebarEntry> _tabEntries = [];
@@ -40,12 +41,21 @@ public partial class MainWindow : Window
     private readonly ListCollectionView _vaultPersonalView;
     private readonly ListCollectionView _vaultProjectsView;
     private readonly ListCollectionView _vaultWorkView;
+    private readonly ListCollectionView _recycleBinView;
     private readonly ListCollectionView _entryView;
     private readonly ListCollectionView _tabEntryView;
 
     private NoteScope _activeScope = NoteScope.Personal;
     private NoteScope _lastNonVaultScope = NoteScope.Personal;
     private bool _isVaultMode => _activeScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+    private bool _isRecycleBinMode;
+    private bool _loadingRecycleBin;
+    private int _recycleBinTotalCount;
+    private int _recycleBinOlderCount;
+    private bool _recycleBinHasMore;
+    private DateTimeOffset? _recycleBinNextBeforeUtc;
+    private long? _recycleBinNextBeforeId;
+    private int _recycleBinRetentionDays = Services.Database.DefaultRecycleBinRetentionDays;
 
     private ObservableCollection<NoteVM> ActiveNotes => NotesForScope(_activeScope);
     private ListCollectionView ActiveView => ViewForScope(_activeScope);
@@ -111,6 +121,9 @@ public partial class MainWindow : Window
         _vaultProjectsView = CreateNoteView(_vaultProjectsNotes, ScopedNoteFilter);
         _vaultWorkView = CreateNoteView(_vaultWorkNotes, ScopedNoteFilter);
         NotesList.ItemsSource = _view;
+
+        _recycleBinView = new ListCollectionView(_recycleBinNotes) { Filter = RecycleBinFilter };
+        RecycleBinList.ItemsSource = _recycleBinView;
 
         _entryView = new ListCollectionView(_entries) { Filter = EntryFilter };
         RepoList.ItemsSource = _entryView;
@@ -952,7 +965,15 @@ public partial class MainWindow : Window
         bool hasText = !string.IsNullOrEmpty(SearchBox.Text);
         if (SearchHint != null) SearchHint.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
         if (ClearSearchButton != null) ClearSearchButton.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
-        RefreshView();
+        if (_isRecycleBinMode)
+        {
+            _recycleBinView.Refresh();
+            UpdateRecycleBinUi();
+        }
+        else
+        {
+            RefreshView();
+        }
     }
 
     private void SearchBox_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -1158,6 +1179,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_isRecycleBinMode)
+        {
+            SyncButton.IsEnabled = false;
+            SyncButton.Content = "Syncing…";
+            try
+            {
+                await LoadRecycleBinAsync(loadMore: false);
+            }
+            finally
+            {
+                SyncButton.Content = "⟳  Sync";
+                SyncButton.IsEnabled = true;
+            }
+            return;
+        }
+
         await FlushSavesAsync();
         if (_dirty.Count > 0)
         {
@@ -1205,9 +1242,33 @@ public partial class MainWindow : Window
 
     private async void VaultWorkMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultWork, forceResetTab: true);
 
+    private async void RecycleBinMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (_open != null) CloseEditor();
+        await FlushSavesAsync();
+        if (_dirty.Count > 0)
+        {
+            DarkDialog.Show(this, "Switch unavailable", "Resolve the pending note save before opening the Recycle Bin.");
+            return;
+        }
+
+        StopCardDragScroll();
+        _isRecycleBinMode = true;
+        SearchBox.Clear();
+        ProjectsSection.Visibility = Visibility.Collapsed;
+        TabsSection.Visibility = Visibility.Collapsed;
+        DashboardRoot.Visibility = Visibility.Collapsed;
+        EditorRoot.Visibility = Visibility.Collapsed;
+        RecycleBinRoot.Visibility = Visibility.Visible;
+        NewNoteButton.Visibility = Visibility.Collapsed;
+        UpdateSidebarNavigationUi();
+        UpdateRecycleBinGridWidth();
+        await LoadRecycleBinAsync(loadMore: false);
+    }
+
     private async Task SwitchScopeAsync(NoteScope targetScope, bool forceResetTab = false)
     {
-        if (_activeScope == targetScope && !forceResetTab) return;
+        if (!_isRecycleBinMode && _activeScope == targetScope && !forceResetTab) return;
         if (_open != null) CloseEditor();
         await FlushSavesAsync();
         if (_dirty.Count > 0)
@@ -1217,6 +1278,10 @@ public partial class MainWindow : Window
         }
 
         StopCardDragScroll();
+        _isRecycleBinMode = false;
+        RecycleBinRoot.Visibility = Visibility.Collapsed;
+        DashboardRoot.Visibility = Visibility.Visible;
+        NewNoteButton.Visibility = Visibility.Visible;
         _activeScope = targetScope;
         EnsureScopeLoaded(targetScope);
         if (!_isVaultMode) _lastNonVaultScope = targetScope;
@@ -1309,10 +1374,11 @@ public partial class MainWindow : Window
 
     private void UpdateSidebarNavigationUi()
     {
-        SetSidebarButtonActive(PersonalNotebookButton, _activeScope == NoteScope.Personal);
-        SetSidebarButtonActive(ProjectsNotebookButton, _activeScope == NoteScope.Projects);
-        SetSidebarButtonActive(WorkNotebookButton, _activeScope == NoteScope.Work);
-        SetSidebarButtonActive(VaultButton, _isVaultMode);
+        SetSidebarButtonActive(PersonalNotebookButton, !_isRecycleBinMode && _activeScope == NoteScope.Personal);
+        SetSidebarButtonActive(ProjectsNotebookButton, !_isRecycleBinMode && _activeScope == NoteScope.Projects);
+        SetSidebarButtonActive(WorkNotebookButton, !_isRecycleBinMode && _activeScope == NoteScope.Work);
+        SetSidebarButtonActive(VaultButton, !_isRecycleBinMode && _isVaultMode);
+        SetSidebarButtonActive(RecycleBinButton, _isRecycleBinMode);
     }
 
     private void SetSidebarButtonActive(Button button, bool active)
@@ -1518,8 +1584,10 @@ public partial class MainWindow : Window
     {
         if (NoteOf(sender) is not { } n) return;
         bool hasContent = n.Title.Length > 0 || n.Body.Trim().Length > 0;
-        if (hasContent && !DarkDialog.Show(this, "Delete this note?",
-                $"“{(n.Title.Length > 0 ? n.Title : "Untitled")}” will be permanently deleted.", "Delete", "Cancel"))
+        string deleteMessage = ActiveDatabase.IsRemoteConfigured
+            ? $"“{(n.Title.Length > 0 ? n.Title : "Untitled")}” will be moved to the Recycle Bin."
+            : $"“{(n.Title.Length > 0 ? n.Title : "Untitled")}” will be permanently deleted.";
+        if (hasContent && !DarkDialog.Show(this, "Delete this note?", deleteMessage, "Delete", "Cancel"))
             return;
         if (_open == n) CloseEditor();
         n.AiCts?.Cancel();
@@ -1676,6 +1744,11 @@ public partial class MainWindow : Window
         {
             SyncRemoteDbSettings();
             await ReloadReposAsync();
+            if (_isRecycleBinMode)
+            {
+                await LoadRecycleBinAsync(loadMore: false);
+                return;
+            }
             if (_open == null && _dirty.Count > 0 && !_hasSyncConflict)
             {
                 var sync = await ActiveDatabase.SyncDeltaAsync(forceFullSync: true);
@@ -2251,6 +2324,240 @@ public partial class MainWindow : Window
             n.IsBusy = false;
             n.AiCts?.Dispose();
             n.AiCts = null;
+        }
+    }
+
+    // ---------- Recycle Bin ----------
+    private bool RecycleBinFilter(object o)
+    {
+        var n = (RecycleBinNote)o;
+        var q = SearchBox?.Text.Trim() ?? "";
+        return q.Length == 0
+            || n.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || n.Body.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || n.SourceLabel.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RecycleBinScroll_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateRecycleBinGridWidth();
+
+    private void UpdateRecycleBinGridWidth()
+    {
+        const double cardWidthWithMargin = 312.0;
+        double available = RecycleBinScroll.ActualWidth;
+        if (available <= 0) return;
+
+        double contentWidth = available - 24.0;
+        if (RecycleBinScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible)
+            contentWidth -= SystemParameters.VerticalScrollBarWidth;
+
+        int cols = Math.Max(1, (int)Math.Floor(contentWidth / cardWidthWithMargin));
+        RecycleBinList.Width = cols * cardWidthWithMargin;
+    }
+
+    private void UpdateRecycleBinUi()
+    {
+        var visibleCount = _recycleBinView.Count;
+        RecycleBinCount.Text = _recycleBinTotalCount == 0
+            ? "Empty"
+            : _recycleBinNotes.Count < _recycleBinTotalCount
+                ? $"Showing {_recycleBinNotes.Count} of {_recycleBinTotalCount}"
+                : $"{_recycleBinTotalCount} note{(_recycleBinTotalCount == 1 ? "" : "s")}";
+
+        RecycleBinRetentionText.Text = _recycleBinRetentionDays == 0
+            ? "Kept indefinitely"
+            : $"Kept for {_recycleBinRetentionDays} day{(_recycleBinRetentionDays == 1 ? "" : "s")}";
+
+        EmptyRecycleBinButton.IsEnabled = !_loadingRecycleBin && _recycleBinTotalCount > 0;
+        RefreshRecycleBinButton.IsEnabled = !_loadingRecycleBin;
+
+        bool showLoadMore = _recycleBinHasMore && _recycleBinNotes.Count > 0;
+        LoadOlderRecycleBinPanel.Visibility = showLoadMore ? Visibility.Visible : Visibility.Collapsed;
+        LoadOlderRecycleBinButton.IsEnabled = !_loadingRecycleBin;
+        LoadOlderRecycleBinButton.Content = _recycleBinOlderCount > 0
+            ? $"Load older 30 days ({_recycleBinOlderCount} older)"
+            : "Load older 30 days";
+
+        if (visibleCount == 0 && !_loadingRecycleBin)
+        {
+            RecycleBinEmptyState.Visibility = Visibility.Visible;
+            if (!string.IsNullOrWhiteSpace(SearchBox?.Text))
+            {
+                RecycleBinEmptyTitle.Text = "No matching recycled notes";
+                RecycleBinEmptySubtitle.Text = _recycleBinHasMore
+                    ? "Try clearing the search or loading older deleted notes."
+                    : "Try a different search term.";
+                RecycleBinEmptyLoadOlderButton.Visibility = _recycleBinHasMore ? Visibility.Visible : Visibility.Collapsed;
+                RecycleBinEmptyLoadOlderButton.Content = LoadOlderRecycleBinButton.Content;
+            }
+            else if (_recycleBinOlderCount > 0)
+            {
+                RecycleBinEmptyTitle.Text = "No deleted notes in the last 30 days";
+                RecycleBinEmptySubtitle.Text = $"{_recycleBinOlderCount} older deleted note{(_recycleBinOlderCount == 1 ? "" : "s")} available in the Recycle Bin.";
+                RecycleBinEmptyLoadOlderButton.Visibility = Visibility.Visible;
+                RecycleBinEmptyLoadOlderButton.Content = $"Load older 30 days ({_recycleBinOlderCount} older)";
+            }
+            else
+            {
+                RecycleBinEmptyTitle.Text = "Recycle Bin is empty";
+                RecycleBinEmptySubtitle.Text = "Deleted notes will appear here so you can restore them.";
+                RecycleBinEmptyLoadOlderButton.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            RecycleBinEmptyState.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task LoadRecycleBinAsync(bool loadMore)
+    {
+        if (_loadingRecycleBin) return;
+        if (!_db.IsRemoteConfigured)
+        {
+            _recycleBinNotes.Clear();
+            _recycleBinTotalCount = 0;
+            _recycleBinOlderCount = 0;
+            _recycleBinHasMore = false;
+            _recycleBinRetentionDays = _db.GetCachedRecycleBinRetentionDays();
+            UpdateRecycleBinUi();
+            RecycleBinEmptyTitle.Text = "Server is not configured";
+            RecycleBinEmptySubtitle.Text = "Configure the Server Notes API URL and key in Settings to access the Recycle Bin.";
+            return;
+        }
+
+        _loadingRecycleBin = true;
+        RecycleBinLoadingBar.Visibility = Visibility.Visible;
+        UpdateRecycleBinUi();
+        try
+        {
+            var page = await _db.GetRecycleBinPageAsync(
+                windowDays: 30,
+                beforeUtc: loadMore ? _recycleBinNextBeforeUtc : null,
+                beforeId: loadMore ? _recycleBinNextBeforeId : null,
+                limit: 100);
+
+            if (!loadMore)
+                _recycleBinNotes.Clear();
+
+            var seenIds = _recycleBinNotes.Select(n => n.Id).ToHashSet();
+            foreach (var note in page.Notes)
+            {
+                if (seenIds.Add(note.Id))
+                    _recycleBinNotes.Add(note);
+            }
+
+            _recycleBinTotalCount = page.TotalCount;
+            _recycleBinRetentionDays = page.RetentionDays;
+            _recycleBinHasMore = page.HasMore;
+            _recycleBinOlderCount = page.OlderCount;
+            _recycleBinNextBeforeUtc = page.NextBeforeUtc;
+            _recycleBinNextBeforeId = page.NextBeforeId;
+            _recycleBinView.Refresh();
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "Could not load Recycle Bin", ex.Message);
+        }
+        finally
+        {
+            _loadingRecycleBin = false;
+            RecycleBinLoadingBar.Visibility = Visibility.Collapsed;
+            UpdateRecycleBinUi();
+        }
+    }
+
+    private async void RefreshRecycleBin_Click(object sender, RoutedEventArgs e) => await LoadRecycleBinAsync(loadMore: false);
+
+    private async void LoadOlderRecycleBin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_recycleBinHasMore)
+            await LoadRecycleBinAsync(loadMore: true);
+    }
+
+    private async void RestoreRecycledNote_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RecycleBinNote item) return;
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var restored = await _db.RestoreRecycleBinNoteAsync(item.Id);
+            _recycleBinNotes.Remove(item);
+            _recycleBinTotalCount = Math.Max(0, _recycleBinTotalCount - 1);
+            _recycleBinView.Refresh();
+            UpdateRecycleBinUi();
+
+            var targetScope = Database.ScopeForRepoPath(restored.RepoPath);
+            EnsureScopeLoaded(targetScope);
+            var targetDb = DatabaseForScope(targetScope);
+            var targetNotes = NotesForScope(targetScope);
+            var sync = await targetDb.SyncDeltaAsync(forceFullSync: true);
+            if (sync.HasChanges && sync.Notes != null)
+            {
+                MergeServerNotes(targetNotes, sync.Notes, targetScope);
+            }
+            else if (targetNotes.All(n => n.Id != restored.Id))
+            {
+                restored.Edited += OnEdited;
+                targetNotes.Add(restored);
+                targetDb.UpsertLocalCache(restored);
+                if (targetScope == NoteScope.Projects) Recount();
+                else if (targetScope is NoteScope.Personal or NoteScope.Work) RecountTabs();
+            }
+
+            AutoBackupService.ScheduleBackup();
+        }
+        catch (Exception ex)
+        {
+            if (sender is Button b) b.IsEnabled = true;
+            DarkDialog.Show(this, "Could not restore note", ex.Message);
+        }
+    }
+
+    private async void PermanentDeleteRecycledNote_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RecycleBinNote item) return;
+        if (!DarkDialog.Show(this, "Delete permanently?",
+                $"“{item.DisplayTitle}” will be permanently deleted from the Server Recycle Bin and cannot be recovered.",
+                "Delete forever", "Cancel"))
+            return;
+
+        try
+        {
+            await _db.PermanentlyDeleteRecycleBinNoteAsync(item.Id);
+            _recycleBinNotes.Remove(item);
+            _recycleBinTotalCount = Math.Max(0, _recycleBinTotalCount - 1);
+            _recycleBinView.Refresh();
+            UpdateRecycleBinUi();
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "Could not delete note", ex.Message);
+        }
+    }
+
+    private async void EmptyRecycleBin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_recycleBinTotalCount <= 0) return;
+        if (!DarkDialog.Show(this, "Empty Recycle Bin?",
+                $"All {_recycleBinTotalCount} note(s) in the Recycle Bin will be permanently deleted and cannot be recovered.",
+                "Empty Recycle Bin", "Cancel"))
+            return;
+
+        try
+        {
+            await _db.EmptyRecycleBinAsync();
+            _recycleBinNotes.Clear();
+            _recycleBinTotalCount = 0;
+            _recycleBinOlderCount = 0;
+            _recycleBinHasMore = false;
+            _recycleBinNextBeforeUtc = null;
+            _recycleBinNextBeforeId = null;
+            _recycleBinView.Refresh();
+            UpdateRecycleBinUi();
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "Could not empty Recycle Bin", ex.Message);
         }
     }
 }

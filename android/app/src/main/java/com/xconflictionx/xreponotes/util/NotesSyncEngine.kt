@@ -2,7 +2,17 @@ package com.xconflictionx.xreponotes.util
 
 import android.content.Context
 import com.xconflictionx.xreponotes.data.NotesDatabaseHelper
+import com.xconflictionx.xreponotes.data.PROJECTS_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.RepoNote
+import com.xconflictionx.xreponotes.data.isPersonalRepoPath
+import com.xconflictionx.xreponotes.data.isProjectsRepoPath
+import com.xconflictionx.xreponotes.data.isVaultPersonalRepoPath
+import com.xconflictionx.xreponotes.data.isVaultProjectsRepoPath
+import com.xconflictionx.xreponotes.data.isVaultWorkRepoPath
+import com.xconflictionx.xreponotes.data.isWorkRepoPath
+import com.xconflictionx.xreponotes.data.projectLabel
+import com.xconflictionx.xreponotes.data.unwrapRepoPath
+import com.xconflictionx.xreponotes.data.workTabLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -13,6 +23,10 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.max
 
 sealed class SyncResult {
@@ -29,8 +43,216 @@ sealed class SyncResult {
 object NotesSyncEngine {
     const val DEFAULT_SERVER_URL = ""
     const val PREF_KEY_SERVER_URL = "xreponotes_server_url"
+    const val PREF_KEY_RECYCLE_BIN_RETENTION_DAYS = "recycle_bin_retention_days"
+    const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 365
 
     data class ServerRepository(val path: String, val name: String)
+
+    data class RecycleBinNote(
+        val id: Long,
+        val repoPath: String,
+        val title: String,
+        val body: String,
+        val createdUtc: String,
+        val updatedUtc: String,
+        val deletedUtc: String
+    ) {
+        val displayTitle: String
+            get() = when {
+                title.isNotBlank() -> title
+                body.isNotBlank() -> body.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(45) ?: "Untitled Note"
+                else -> "Untitled Note"
+            }
+
+        val sourceLabel: String
+            get() = when {
+                isVaultPersonalRepoPath(repoPath) -> "Vault · Personal"
+                isVaultProjectsRepoPath(repoPath) -> {
+                    val sub = unwrapRepoPath(repoPath)
+                    if (sub.isBlank()) "Vault · Projects" else "Vault · ${projectLabel(sub)}"
+                }
+                isVaultWorkRepoPath(repoPath) -> "Vault · Work"
+                isWorkRepoPath(repoPath) -> {
+                    val tab = workTabLabel(repoPath)
+                    if (tab.equals("General", true)) "Work Notebook" else "Work · $tab"
+                }
+                isProjectsRepoPath(repoPath) -> {
+                    val unwrapped = unwrapRepoPath(repoPath)
+                    if (unwrapped.isBlank() || unwrapped.equals(PROJECTS_NOTEBOOK_REPO_PATH, true)) "Projects · General"
+                    else "Projects · ${projectLabel(unwrapped)}"
+                }
+                isPersonalRepoPath(repoPath) -> {
+                    val tab = if (repoPath.isBlank() || repoPath.equals("General", true)) "" else projectLabel(repoPath)
+                    if (tab.isBlank()) "Personal Notebook" else "Personal · $tab"
+                }
+                else -> "Personal Notebook"
+            }
+
+        val formattedDeletedDate: String
+            get() = try {
+                val cleaned = deletedUtc.substringBefore('.').substringBefore('+').substringBefore('Z')
+                val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+                sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val date = sdf.parse(cleaned)
+                if (date != null) {
+                    SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(date)
+                } else {
+                    deletedUtc
+                }
+            } catch (_: Exception) {
+                deletedUtc
+            }
+    }
+
+    data class RecycleBinPage(
+        val notes: List<RecycleBinNote>,
+        val totalCount: Int,
+        val retentionDays: Int,
+        val hasMore: Boolean,
+        val olderCount: Int,
+        val nextBeforeUtc: String?,
+        val nextBeforeId: Long?
+    )
+
+    private fun resolveCredentials(
+        context: Context,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ): Pair<String, String> {
+        val prefs = context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+        val legacyPrefs = context.getSharedPreferences("xtexteditor_prefs", Context.MODE_PRIVATE)
+        val serverUrl = (serverUrlInput
+            ?: prefs.getString(PREF_KEY_SERVER_URL, legacyPrefs.getString(PREF_KEY_SERVER_URL, DEFAULT_SERVER_URL))
+            ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
+        val apiKey = (apiKeyInput ?: ApiKeyStore.read(context)).orEmpty().trim()
+        return serverUrl to apiKey
+    }
+
+    suspend fun getServerSettings(
+        context: Context,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank() || apiKey.isBlank()) {
+            val prefs = context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+            return@withContext prefs.getInt(PREF_KEY_RECYCLE_BIN_RETENTION_DAYS, DEFAULT_RECYCLE_BIN_RETENTION_DAYS)
+        }
+        val obj = JSONObject(request("$serverUrl/api/settings", "GET", apiKey))
+        val days = max(0, obj.optInt("recycleBinRetentionDays", DEFAULT_RECYCLE_BIN_RETENTION_DAYS))
+        context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+            .edit().putInt(PREF_KEY_RECYCLE_BIN_RETENTION_DAYS, days).apply()
+        days
+    }
+
+    suspend fun updateServerSettings(
+        context: Context,
+        retentionDays: Int,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank()) throw IllegalStateException("Enter the xRepoNotes server URL in Settings.")
+        if (apiKey.isBlank()) throw IllegalStateException("Enter your xRepoNotes API key in Settings.")
+        val clamped = retentionDays.coerceIn(0, 36500)
+        val payload = JSONObject().put("recycleBinRetentionDays", clamped)
+        val obj = JSONObject(request("$serverUrl/api/settings", "PUT", apiKey, payload))
+        val saved = max(0, obj.optInt("recycleBinRetentionDays", clamped))
+        context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+            .edit().putInt(PREF_KEY_RECYCLE_BIN_RETENTION_DAYS, saved).apply()
+        saved
+    }
+
+    suspend fun getRecycleBinPage(
+        context: Context,
+        windowDays: Int = 30,
+        beforeUtc: String? = null,
+        beforeId: Long? = null,
+        limit: Int = 100,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ): RecycleBinPage = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank()) throw IllegalStateException("Enter the xRepoNotes server URL in Settings.")
+        if (apiKey.isBlank()) throw IllegalStateException("Enter your xRepoNotes API key in Settings.")
+
+        val params = mutableListOf(
+            "windowDays=${windowDays.coerceIn(1, 3650)}",
+            "limit=${limit.coerceIn(1, 500)}"
+        )
+        if (!beforeUtc.isNullOrBlank()) {
+            params += "beforeUtc=${URLEncoder.encode(beforeUtc, Charsets.UTF_8.name())}"
+        }
+        if (beforeId != null && beforeId > 0L) {
+            params += "beforeId=$beforeId"
+        }
+        val obj = JSONObject(request("$serverUrl/api/recycle-bin?${params.joinToString("&")}", "GET", apiKey))
+        val arr = obj.optJSONArray("notes") ?: JSONArray()
+        val notes = (0 until arr.length()).map { i ->
+            val n = arr.getJSONObject(i)
+            RecycleBinNote(
+                id = n.getLong("id"),
+                repoPath = n.optString("repoPath", ""),
+                title = n.optString("title", ""),
+                body = n.optString("body", ""),
+                createdUtc = n.optString("createdUtc", ""),
+                updatedUtc = n.optString("updatedUtc", ""),
+                deletedUtc = n.optString("deletedUtc", "")
+            )
+        }
+        val retentionDays = max(0, obj.optInt("retentionDays", DEFAULT_RECYCLE_BIN_RETENTION_DAYS))
+        context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+            .edit().putInt(PREF_KEY_RECYCLE_BIN_RETENTION_DAYS, retentionDays).apply()
+
+        val nextBeforeUtc = if (obj.isNull("nextBeforeUtc")) null else obj.optString("nextBeforeUtc", "").ifBlank { null }
+        val nextBeforeId = if (obj.isNull("nextBeforeId")) null else obj.optLong("nextBeforeId", 0L).takeIf { it > 0L }
+
+        RecycleBinPage(
+            notes = notes,
+            totalCount = obj.optInt("totalCount", notes.size),
+            retentionDays = retentionDays,
+            hasMore = obj.optBoolean("hasMore", false),
+            olderCount = obj.optInt("olderCount", 0),
+            nextBeforeUtc = nextBeforeUtc,
+            nextBeforeId = nextBeforeId
+        )
+    }
+
+    suspend fun restoreRecycleBinNote(
+        context: Context,
+        id: Long,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank()) throw IllegalStateException("Enter the xRepoNotes server URL in Settings.")
+        if (apiKey.isBlank()) throw IllegalStateException("Enter your xRepoNotes API key in Settings.")
+        request("$serverUrl/api/recycle-bin/$id/restore", "POST", apiKey, JSONObject())
+    }
+
+    suspend fun permanentlyDeleteRecycleBinNote(
+        context: Context,
+        id: Long,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank()) throw IllegalStateException("Enter the xRepoNotes server URL in Settings.")
+        if (apiKey.isBlank()) throw IllegalStateException("Enter your xRepoNotes API key in Settings.")
+        request("$serverUrl/api/recycle-bin/$id", "DELETE", apiKey, allowNotFound = true)
+    }
+
+    suspend fun emptyRecycleBin(
+        context: Context,
+        serverUrlInput: String? = null,
+        apiKeyInput: String? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val (serverUrl, apiKey) = resolveCredentials(context, serverUrlInput, apiKeyInput)
+        if (serverUrl.isBlank()) throw IllegalStateException("Enter the xRepoNotes server URL in Settings.")
+        if (apiKey.isBlank()) throw IllegalStateException("Enter your xRepoNotes API key in Settings.")
+        val obj = JSONObject(request("$serverUrl/api/recycle-bin", "DELETE", apiKey))
+        obj.optInt("purged", 0)
+    }
 
     suspend fun getRepositories(
         serverUrlInput: String? = null,
