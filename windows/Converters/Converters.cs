@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
-using RepoNotes.Services;
+using xRepoNotes.Services;
 
-namespace RepoNotes.Converters;
+namespace xRepoNotes.Converters;
 
 public class MarkdownToFlowDocumentConverter : IValueConverter
 {

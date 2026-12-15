@@ -1,4 +1,4 @@
-# RepoNotes central API
+# xRepoNotes central API
 
 This ASP.NET Core service owns the shared SQLite database. Windows and Android clients use this API; clients must never open the SQLite database file over SMB, SSHFS, or another network filesystem.
 
@@ -94,7 +94,7 @@ Do not add a public WAN port-forward. Use a private VPN/tunnel route or HTTPS fo
 
 After the API is running:
 
-1. Open RepoNotes on Windows and choose **Settings**.
+1. Open xRepoNotes on Windows and choose **Settings**.
 2. Under **Central Server database**, enter `http://<your-server-ip>:11436` (or your HTTPS URL) and the value of `REPONOTES_API_KEY`.
 3. Click **Test database**, then **Save**.
 4. The desktop app migrates local notes when the server is empty, keeps a local cache, and refreshes from the Server every 30 seconds while idle.
@@ -103,7 +103,7 @@ The Android app uses the same URL and key in its Settings screen. When away from
 
 ## Database migration
 
-The service creates the same `notes` schema used by the existing Windows app. Do not point the Windows app at the server's SQLite file. On first connection, if the server is empty, Windows uploads the existing local notes while preserving their IDs and timestamps. If the server already has notes and the local cache is empty, Windows downloads the server copy. If both sides contain notes, non-overlapping IDs can be merged; if the same ID contains different content, sync stops without changing either copy so the conflict can be resolved deliberately. After initial setup, the desktop client reconciles local-only notes and newer local edits using the server's concurrency token. Keep a separate backup of the original `%LOCALAPPDATA%\\RepoNotes\\notes.db` until you have verified the note count and contents from both clients. Never copy the live SQLite file over a running server database.
+The service creates the same `notes` schema used by the existing Windows app. Do not point the Windows app at the server's SQLite file. On first connection, if the server is empty, Windows uploads the existing local notes while preserving their IDs and timestamps. If the server already has notes and the local cache is empty, Windows downloads the server copy. If both sides contain notes, non-overlapping IDs can be merged; if the same ID contains different content, sync stops without changing either copy so the conflict can be resolved deliberately. After initial setup, the desktop client reconciles local-only notes and newer local edits using the server's concurrency token. Keep a separate backup of the original `%LOCALAPPDATA%\\xRepoNotes\\notes.db` until you have verified the note count and contents from both clients. Never copy the live SQLite file over a running server database.
 
 ## Current implementation status
 
@@ -111,5 +111,5 @@ The service creates the same `notes` schema used by the existing Windows app. Do
 - **Windows client:** optional central API connection, local SQLite recovery cache, first-connection migration that preserves note IDs and timestamps, periodic server refresh/reconciliation, and deletion-aware sync that never recreates a server-missing cached ID after initial migration.
 - **Android client:** native Jetpack Compose app with a closed-by-default left drawer containing exactly Notes, File editor, and Settings; note list/create/edit/delete; encrypted API-key storage using Android Keystore; and deletion-aware sync using server tombstones.
 - **Android file editor:** opens files through Android's Storage Access Framework and accepts external `ACTION_VIEW`, `ACTION_SEND`, and `ACTION_SEND_MULTIPLE` intents. It detects text from file contents, rejects known database formats and binary data, and supports Save/Save As. Multiple files received through `ACTION_SEND_MULTIPLE` are queued and opened sequentially.
-- **Not yet complete:** the existing xAssistant workspace editor (`~/xAssistant/web/server.py` and `web/static/index.html`) has not yet been ported. Its workspace browser, folder navigation, multi-file upload, download, and refresh workflows must be brought into the RepoNotes File editor without losing Android's external-file integration. The current Android editor is therefore a first slice, not a full replacement.
+- **Not yet complete:** the existing xAssistant workspace editor (`~/xAssistant/web/server.py` and `web/static/index.html`) has not yet been ported. Its workspace browser, folder navigation, multi-file upload, download, and refresh workflows must be brought into the xRepoNotes File editor without losing Android's external-file integration. The current Android editor is therefore a first slice, not a full replacement.
 - **Backups:** a daily SQLite online backup service is included, with integrity verification and 14-day retention. Restore testing is still required before treating the server as the only authoritative copy. Keep a separate backup of the original Windows database until migration is verified.

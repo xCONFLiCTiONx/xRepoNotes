@@ -9,10 +9,10 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using RepoNotes.Models;
-using RepoNotes.Services;
+using xRepoNotes.Models;
+using xRepoNotes.Services;
 
-namespace RepoNotes;
+namespace xRepoNotes;
 
 public partial class MainWindow : Window
 {

@@ -1,5 +1,5 @@
 [Unit]
-Description=RepoNotes central notes API
+Description=xRepoNotes central notes API
 After=network-online.target
 Wants=network-online.target
 

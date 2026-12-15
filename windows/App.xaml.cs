@@ -3,9 +3,9 @@ using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
-using RepoNotes.Services;
+using xRepoNotes.Services;
 
-namespace RepoNotes;
+namespace xRepoNotes;
 
 public partial class App : Application
 {

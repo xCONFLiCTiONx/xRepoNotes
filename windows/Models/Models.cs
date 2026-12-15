@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
 
-namespace RepoNotes.Models;
+namespace xRepoNotes.Models;
 
 public enum NoteScope
 {
@@ -202,13 +202,13 @@ public sealed class NoteVM : INotifyPropertyChanged
         }
     }
 
-    private string EffectiveRepoPath => RepoNotes.Services.Database.UnwrapRepoPath(_repo);
+    private string EffectiveRepoPath => xRepoNotes.Services.Database.UnwrapRepoPath(_repo);
     public string RepoLabel =>
         EffectiveRepoPath.Length == 0 ||
-        string.Equals(EffectiveRepoPath, RepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
+        string.Equals(EffectiveRepoPath, xRepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
             ? "General"
             : Path.GetFileName(EffectiveRepoPath.TrimEnd('\\', '/'));
-    public bool IsInVault => RepoNotes.Services.Database.IsVaultPersonalRepoPath(_repo) || RepoNotes.Services.Database.IsVaultProjectsRepoPath(_repo) || RepoNotes.Services.Database.IsVaultWorkRepoPath(_repo);
+    public bool IsInVault => xRepoNotes.Services.Database.IsVaultPersonalRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultProjectsRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultWorkRepoPath(_repo);
     public string VaultActionText => IsInVault ? "↩ Restore" : "🔒 Vault";
     public string VaultActionToolTip => IsInVault ? "Move note out of Vault" : "Send note to Vault";
     public Brush AccentBrush => RepoColors.For(EffectiveRepoPath).accent;
@@ -299,34 +299,34 @@ public sealed class RecycleBinNote
     {
         get
         {
-            if (RepoNotes.Services.Database.IsVaultPersonalRepoPath(RepoPath)) return "Vault · Personal";
-            if (RepoNotes.Services.Database.IsVaultProjectsRepoPath(RepoPath))
+            if (xRepoNotes.Services.Database.IsVaultPersonalRepoPath(RepoPath)) return "Vault · Personal";
+            if (xRepoNotes.Services.Database.IsVaultProjectsRepoPath(RepoPath))
             {
-                var sub = RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+                var sub = xRepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
                 return string.IsNullOrWhiteSpace(sub) ? "Vault · Projects" : $"Vault · {Path.GetFileName(sub.TrimEnd('\\', '/'))}";
             }
-            if (RepoNotes.Services.Database.IsVaultWorkRepoPath(RepoPath)) return "Vault · Work";
-            if (RepoNotes.Services.Database.IsWorkRepoPath(RepoPath))
+            if (xRepoNotes.Services.Database.IsVaultWorkRepoPath(RepoPath)) return "Vault · Work";
+            if (xRepoNotes.Services.Database.IsWorkRepoPath(RepoPath))
             {
-                var tab = RepoNotes.Services.Database.GetTabNameForScope(NoteScope.Work, RepoPath);
+                var tab = xRepoNotes.Services.Database.GetTabNameForScope(NoteScope.Work, RepoPath);
                 return string.IsNullOrWhiteSpace(tab) ? "Work Notebook" : $"Work · {tab}";
             }
-            if (RepoNotes.Services.Database.IsProjectsRepoPath(RepoPath))
+            if (xRepoNotes.Services.Database.IsProjectsRepoPath(RepoPath))
             {
-                var unwrapped = RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
-                var leaf = string.IsNullOrWhiteSpace(unwrapped) || string.Equals(unwrapped, RepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
+                var unwrapped = xRepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+                var leaf = string.IsNullOrWhiteSpace(unwrapped) || string.Equals(unwrapped, xRepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
                     ? "General"
                     : Path.GetFileName(unwrapped.TrimEnd('\\', '/'));
                 return $"Projects · {leaf}";
             }
-            var personalTab = RepoNotes.Services.Database.GetTabNameForScope(NoteScope.Personal, RepoPath);
+            var personalTab = xRepoNotes.Services.Database.GetTabNameForScope(NoteScope.Personal, RepoPath);
             return string.IsNullOrWhiteSpace(personalTab) ? "Personal Notebook" : $"Personal · {personalTab}";
         }
     }
 
     public string DeletedText => "Deleted " + DeletedUtc.ToLocalTime().ToString("MMM d, yyyy h:mm tt");
 
-    private string EffectiveRepoPath => RepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
+    private string EffectiveRepoPath => xRepoNotes.Services.Database.UnwrapRepoPath(RepoPath);
     public Brush AccentBrush => RepoColors.For(EffectiveRepoPath).accent;
     public Brush ChipBrush => RepoColors.For(EffectiveRepoPath).chip;
     public Brush CardBrush => RepoColors.For(EffectiveRepoPath).card;

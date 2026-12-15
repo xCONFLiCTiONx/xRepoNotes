@@ -1,5 +1,5 @@
 [Unit]
-Description=Create a consistent RepoNotes SQLite backup
+Description=Create a consistent xRepoNotes SQLite backup
 After=local-fs.target
 
 [Service]

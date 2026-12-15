@@ -2,9 +2,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
-using RepoNotes.Services;
+using xRepoNotes.Services;
 
-namespace RepoNotes;
+namespace xRepoNotes;
 
 public partial class SettingsWindow : Window
 {

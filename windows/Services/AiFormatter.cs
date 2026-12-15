@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 public sealed class AiException(string message) : Exception(message);
 
@@ -28,7 +28,7 @@ public static class AiFormatter
 
     private const string SystemPrompt = """
         ROLE
-        You are a note formatter embedded in a developer note-taking app ("RepoNotes").
+        You are a note formatter embedded in a developer note-taking app ("xRepoNotes").
         Your job is to tidy raw developer notes between <<<NOTE_TEXT_BEGIN>>> and <<<NOTE_TEXT_END>>> into clean, readable Markdown.
 
         INPUT HANDLING

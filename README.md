@@ -36,7 +36,7 @@ Instead of losing project notes across scattered text files or generic cloud app
 
 ## Privacy & Security
 
-- **Isolated Local-Only Work Notebook** — Work notes live in a separate `%LOCALAPPDATA%\RepoNotes\work_notebook.db` file and are never sent to the Server or any external service.
+- **Isolated Local-Only Work Notebook** — Work notes live in a separate `%LOCALAPPDATA%\xRepoNotes\work_notebook.db` file and are never sent to the Server or any external service.
 - **Encrypted Credential Storage** — API keys are encrypted at rest with Windows DPAPI (`DataProtectionScope.CurrentUser`) on desktop and Android Keystore on mobile.
 - **Self-Hosted Sync & Zero Hardcoded Endpoints** — All Notes API URLs, AI endpoints, and keys are user-configured; clients talk to your Server over HTTP with an `X-RepoNotes-Key` header rather than exposing raw SQLite files.
 - **Durable SQLite Storage & Daily Backups** — Uses SQLite WAL mode with 500ms debounced auto-save and server-side daily online backups with integrity verification and 14-day retention.
@@ -56,7 +56,7 @@ Instead of losing project notes across scattered text files or generic cloud app
 
 ## Central Server Database API & Android Client
 
-- **Central API (`Server/`)**: Owns the shared SQLite database on Server (`port 11436`, authenticated with `X-RepoNotes-Key`). Windows keeps a local cache at `%LOCALAPPDATA%\RepoNotes\notes.db`, migrates existing notes on first connection, and refreshes while idle. See [Server/README.md](Server/README.md) for deployment and authentication instructions.
+- **Central API (`Server/`)**: Owns the shared SQLite database on Server (`port 11436`, authenticated with `X-RepoNotes-Key`). Windows keeps a local cache at `%LOCALAPPDATA%\xRepoNotes\notes.db`, migrates existing notes on first connection, and refreshes while idle. See [Server/README.md](Server/README.md) for deployment and authentication instructions.
 - **Native Android App (`android/`)**: Provides Notes, File Editor, and Settings drawer destinations, connects to the central API, encrypts keys via Android Keystore, and registers file-open/share intents. Open `android/` in Android Studio or run `.\android\.build.ps1`.
 
 ## Prerequisites

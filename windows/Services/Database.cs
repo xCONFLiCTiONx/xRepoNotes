@@ -3,9 +3,9 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
-using RepoNotes.Models;
+using xRepoNotes.Models;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 /// <summary>Local SQLite cache and optional central Server notes API client.</summary>
 public sealed class Database

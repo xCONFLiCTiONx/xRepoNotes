@@ -1,7 +1,7 @@
 using System.IO;
 using System.Threading;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 /// <summary>
 /// Maintains a clean, self-contained automatic backup in %LOCALAPPDATA%\xRepoNotes\Backups

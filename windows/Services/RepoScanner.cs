@@ -1,4 +1,4 @@
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 public static class RepoScanner
 {

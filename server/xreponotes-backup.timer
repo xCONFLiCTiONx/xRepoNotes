@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily RepoNotes database backup
+Description=Daily xRepoNotes database backup
 
 [Timer]
 OnCalendar=*-*-* 03:15:00

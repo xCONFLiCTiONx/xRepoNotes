@@ -29,7 +29,7 @@ data class AiTestResult(
  * Formats raw notes into clean Markdown using either a local/custom AI server
  * (Ollama, LM Studio, OpenAI-compatible) or Google Gemini cloud.
  *
- * Mirrors the Windows RepoNotes Services/AiFormatter.cs implementation.
+ * Mirrors the Windows xRepoNotes Services/AiFormatter.cs implementation.
  */
 object AiFormatter {
     const val MAX_CHARS = 20_000
@@ -48,7 +48,7 @@ object AiFormatter {
 
     private val SYSTEM_PROMPT = """
         ROLE
-        You are a note formatter embedded in a developer note-taking app ("RepoNotes").
+        You are a note formatter embedded in a developer note-taking app ("xRepoNotes").
         Your job is to tidy raw developer notes between <<<NOTE_TEXT_BEGIN>>> and <<<NOTE_TEXT_END>>> into clean, readable Markdown.
 
         INPUT HANDLING

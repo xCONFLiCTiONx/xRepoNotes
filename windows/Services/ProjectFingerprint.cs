@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 public static class ProjectFingerprint
 {

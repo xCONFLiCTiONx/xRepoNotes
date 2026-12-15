@@ -13,7 +13,7 @@ var apiKey = builder.Configuration["RepoNotes:ApiKey"]
     ?? Environment.GetEnvironmentVariable("REPONOTES_API_KEY");
 
 if (string.IsNullOrWhiteSpace(apiKey))
-    throw new InvalidOperationException("Set REPONOTES_API_KEY before starting the RepoNotes server.");
+    throw new InvalidOperationException("Set REPONOTES_API_KEY before starting the xRepoNotes server.");
 
 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(databasePath))!);
 var connectionString = new SqliteConnectionStringBuilder

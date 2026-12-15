@@ -1,4 +1,4 @@
-<Window x:Class="RepoNotes.SettingsWindow"
+<Window x:Class="xRepoNotes.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Settings" Width="920" Height="580" MinWidth="680" MinHeight="500" MaxWidth="1680" MaxHeight="1000" ResizeMode="CanResize"
@@ -29,7 +29,7 @@
         </DockPanel>
         <TextBlock Text="Notes API URL" FontWeight="SemiBold"/>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,2,0,6"
-                   Text="Base URL of your RepoNotes server. Leave blank to store notes locally only."/>
+                   Text="Base URL of your xRepoNotes server. Leave blank to store notes locally only."/>
         <TextBox x:Name="NotesApiUrlBox"/>
         <TextBlock Text="Notes API key" FontWeight="SemiBold" Margin="0,10,0,4"/>
         <Grid>

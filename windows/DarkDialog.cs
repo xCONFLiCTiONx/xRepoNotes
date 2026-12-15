@@ -1,9 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using RepoNotes.Services;
+using xRepoNotes.Services;
 
-namespace RepoNotes;
+namespace xRepoNotes;
 
 /// <summary>Themed replacement for MessageBox (which is always light).</summary>
 public sealed class DarkDialog : Window

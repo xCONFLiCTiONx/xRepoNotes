@@ -4,7 +4,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 /// <summary>
 /// Local cache and remote sync store for note images referenced via

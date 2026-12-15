@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a consistent SQLite backup while the RepoNotes API is running."""
+"""Create a consistent SQLite backup while the xRepoNotes API is running."""
 
 from datetime import datetime, timedelta, timezone
 import os

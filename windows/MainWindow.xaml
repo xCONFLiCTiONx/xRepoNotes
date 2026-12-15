@@ -1,8 +1,8 @@
-<Window x:Class="RepoNotes.MainWindow"
+<Window x:Class="xRepoNotes.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:controls="clr-namespace:RepoNotes.Controls"
-        Title="RepoNotes" Width="1020" Height="620" MinWidth="720" MinHeight="440"
+        xmlns:controls="clr-namespace:xRepoNotes.Controls"
+        Title="xRepoNotes" Width="1020" Height="620" MinWidth="720" MinHeight="440"
         Icon="/xRepoNotes;component/icons/icon.ico"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         Background="{StaticResource Bg0}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13"
@@ -182,7 +182,7 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Image Source="icons/icon.png" Width="20" Height="20" Margin="0,0,8,0" VerticalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="RepoNotes" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <TextBlock Text="xRepoNotes" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
                 </StackPanel>
                 <Grid Grid.Column="1" MaxWidth="380" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0">
                     <TextBox x:Name="SearchBox" Padding="10,5,26,5" TextChanged="SearchBox_TextChanged" PreviewKeyDown="SearchBox_PreviewKeyDown" Width="260"/>

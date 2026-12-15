@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 
-namespace RepoNotes.Services;
+namespace xRepoNotes.Services;
 
 /// <summary>
 /// Sets Windows 10/11 native immersive dark mode on the title bar, caption, and window borders,
@@ -28,7 +28,7 @@ public static class Native
     [DllImport("shell32.dll", SetLastError = true)]
     public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
 
-    public const string AppUserModelId = "RepoNotes.xRepoNotes";
+    public const string AppUserModelId = "xCONFLiCTiONx.xRepoNotes";
 
     private const int WM_SETICON = 0x0080;
     private const int ICON_SMALL = 0;

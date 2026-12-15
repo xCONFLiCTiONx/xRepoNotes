@@ -1,9 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using RepoNotes.Services;
+using xRepoNotes.Services;
 
-namespace RepoNotes;
+namespace xRepoNotes;
 
 public sealed class DarkInputDialog : Window
 {
