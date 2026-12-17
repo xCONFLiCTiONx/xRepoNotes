@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xRepoNotes Vault</title>
+  <style>
+    :root {
+      --bg: #121214;
+      --nav: #151518;
+      --card: #1A1A1E;
+      --raised: #222227;
+      --border: #2C2C33;
+      --border-hover: #52525B;
+      --accent: #F38020;
+      --accent-hover: #FAAD3F;
+      --accent-tint: #2B1B0E;
+      --success: #22C55E;
+      --success-bg: #0E2918;
+      --error: #EF4444;
+      --error-bg: #331417;
+      --text: #F4F4F5;
+      --muted: #A1A1AA;
+      --subtle: #71717A;
+      --radius-card: 12px;
+      --radius-btn: 8px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2C2C33; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #52525B; }
+
+    .app {
+      display: grid;
+      grid-template-columns: 240px 340px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Left Nav Drawer */
+    .sidebar {
+      background: var(--nav);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px;
+      gap: 16px;
+      overflow-y: auto;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 8px;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--accent-tint);
+      border: 1px solid rgba(243, 128, 32, 0.35);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--raised);
+      color: var(--text);
+      border-radius: var(--radius-btn);
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .btn:hover { background: #2A2A31; border-color: var(--border-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #121214;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+    .btn-danger {
+      background: var(--error-bg);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #FCA5A5;
+    }
+    .btn-danger:hover { background: #451A1F; border-color: var(--error); }
+
+    .btn-sm { padding: 5px 9px; font-size: 12px; }
+
+    .nav-section-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--subtle);
+      padding: 0 8px;
+      margin-bottom: 4px;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: var(--radius-btn);
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      transition: all 0.15s;
+    }
+
+    .nav-item:hover { background: var(--card); color: var(--text); }
+    .nav-item.active {
+      background: var(--accent-tint);
+      border-color: rgba(243, 128, 32, 0.35);
+      color: var(--accent-hover);
+    }
+
+    .nav-badge {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--raised);
+      color: var(--muted);
+    }
+    .nav-item.active .nav-badge {
+      background: rgba(243, 128, 32, 0.2);
+      color: var(--accent-hover);
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sync-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 6px 8px;
+      border-radius: var(--radius-btn);
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+
+    .sync-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+    }
+
+    /* Middle Note List */
+    .list-pane {
+      background: var(--bg);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .list-header {
+      padding: 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-btn);
+      padding: 8px 12px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .search-input::placeholder { color: var(--subtle); }
+
+    .notes-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .note-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .note-card:hover { border-color: var(--border-hover); background: #1F1F24; }
+    .note-card.active {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, rgba(243, 128, 32, 0.08), var(--card));
+    }
+
+    .note-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .note-card-title {
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .scope-chip {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--raised);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .note-card-preview {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .note-card-meta {
+      font-size: 11px;
+      color: var(--subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Right Editor Pane */
+    .editor-pane {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      overflow: hidden;
+    }
+
+    .editor-toolbar {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--nav);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .select-input {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: var(--radius-btn);
+      padding: 6px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    .select-input:focus { border-color: var(--accent); }
+
+    .editor-body {
+      flex: 1;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+
+    .title-input {
+      width: 100%;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      padding: 8px 2px 12px;
+      color: var(--text);
+      font-size: 22px;
+      font-weight: 700;
+      outline: none;
+    }
+    .title-input:focus { border-bottom-color: var(--accent); }
+    .title-input::placeholder { color: var(--subtle); }
+
+    .secret-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 10px 14px;
+      flex-wrap: wrap;
+    }
+
+    .secret-value-preview {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: var(--accent-hover);
+      word-break: break-all;
+      flex: 1;
+      min-width: 160px;
+    }
+
+    .body-textarea {
+      flex: 1;
+      min-height: 280px;
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 14px 16px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.6;
+      resize: none;
+      outline: none;
+    }
+    .body-textarea:focus { border-color: var(--accent); }
+
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      color: var(--muted);
+      padding: 32px;
+      text-align: center;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--card);
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: var(--radius-btn);
+      font-size: 13px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 960px) {
+      .app { grid-template-columns: 1fr; grid-template-rows: auto 240px 1fr; }
+      .sidebar { flex-direction: row; align-items: center; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 12px; }
+      .nav-section-label, .sidebar-footer { display: none; }
+      .nav-list { flex-direction: row; }
+      .list-pane { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">xRepoNotes Vault</div>
+          <div class="brand-sub">Synced Secrets &amp; Keys</div>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" id="newNoteBtn">+ New Vault Item</button>
+
+      <div>
+        <div class="nav-section-label">Vault Sections</div>
+        <div class="nav-list" id="navList">
+          <button class="nav-item active" data-scope="all">
+            <span>All Vault</span>
+            <span class="nav-badge" id="count-all">0</span>
+          </button>
+          <button class="nav-item" data-scope="Vault - Personal">
+            <span>Personal</span>
+            <span class="nav-badge" id="count-personal">0</span>
+          </button>
+          <button class="nav-item" data-scope="Vault - Projects">
+            <span>Projects</span>
+            <span class="nav-badge" id="count-projects">0</span>
+          </button>
+          <button class="nav-item" data-scope="Vault - Work">
+            <span>Work</span>
+            <span class="nav-badge" id="count-work">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sync-pill">
+          <span class="sync-dot" id="syncDot"></span>
+          <span id="syncStatus">Synced with xRepoNotes</span>
+        </div>
+        <button class="btn btn-sm" id="refreshBtn">Refresh Vault</button>
+      </div>
+    </aside>
+
+    <section class="list-pane">
+      <div class="list-header">
+        <input type="search" id="searchInput" class="search-input" placeholder="Search vault titles, services, notes..." />
+      </div>
+      <div class="notes-list" id="notesList"></div>
+    </section>
+
+    <main class="editor-pane" id="editorPane">
+      <div class="empty-state" id="emptyState">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color: var(--subtle)">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+        <div>Select a Vault item or create a new one.</div>
+      </div>
+
+      <div id="editorContainer" style="display:none; flex-direction:column; height:100%;">
+        <div class="editor-toolbar">
+          <div class="toolbar-group">
+            <select id="scopeSelect" class="select-input">
+              <option value="Vault - Personal">Vault - Personal</option>
+              <option value="Vault - Projects">Vault - Projects</option>
+              <option value="Vault - Work">Vault - Work</option>
+            </select>
+            <button class="btn btn-sm" id="toggleMaskBtn">Reveal Value</button>
+            <button class="btn btn-sm" id="copyValueBtn">Copy Value</button>
+            <button class="btn btn-sm" id="copyAllBtn">Copy All</button>
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm btn-danger" id="deleteBtn">Delete</button>
+            <button class="btn btn-sm btn-primary" id="saveBtn">Save</button>
+          </div>
+        </div>
+
+        <div class="editor-body">
+          <input type="text" id="titleInput" class="title-input" placeholder="Secret or note title..." />
+
+          <div class="secret-bar" id="secretBar" style="display:none;">
+            <span style="font-size:12px; color:var(--muted); font-weight:600;">VALUE</span>
+            <span class="secret-value-preview" id="secretPreview"></span>
+          </div>
+
+          <textarea id="bodyInput" class="body-textarea" placeholder="Service: ...\nValue: ...\n\nNotes..."></textarea>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const API_BASE = '/vault/api/notes';
+    let notes = [];
+    let activeScope = 'all';
+    let selectedId = null;
+    let isNew = false;
+    let revealed = false;
+
+    const el = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const t = el('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    function shortScope(repoPath) {
+      if (!repoPath) return 'Personal';
+      return repoPath.replace(/^Vault\s*-\s*/i, '') || 'Personal';
+    }
+
+    function extractSecretValue(body) {
+      if (!body) return null;
+      const lines = body.split(/\r?\n/);
+      for (const line of lines) {
+        const m = line.match(/^\s*Value\s*:\s*(.+)$/i);
+        if (m) return m[1].trim();
+      }
+      return null;
+    }
+
+    function maskPreview(body) {
+      if (!body) return 'Empty';
+      const lines = body.split(/\r?\n/).map(l => {
+        if (/^\s*Value\s*:/i.test(l)) return 'Value: ••••••••••••••••';
+        return l;
+      }).filter(Boolean);
+      return lines.slice(0, 2).join(' · ') || 'Empty';
+    }
+
+    function formatDate(iso) {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      } catch { return ''; }
+    }
+
+    async function loadNotes() {
+      el('syncStatus').textContent = 'Syncing...';
+      try {
+        const res = await fetch(API_BASE, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        notes = await res.json();
+        el('syncStatus').textContent = 'Synced with xRepoNotes';
+        el('syncDot').style.background = 'var(--success)';
+        updateCounts();
+        renderList();
+        if (selectedId && !isNew) {
+          const found = notes.find(n => n.id === selectedId);
+          if (found) selectNote(found, false);
+        }
+      } catch (err) {
+        el('syncStatus').textContent = 'Sync error';
+        el('syncDot').style.background = 'var(--error)';
+        showToast('Failed to load vault: ' + err.message);
+      }
+    }
+
+    function updateCounts() {
+      el('count-all').textContent = notes.length;
+      el('count-personal').textContent = notes.filter(n => n.repoPath === 'Vault - Personal').length;
+      el('count-projects').textContent = notes.filter(n => n.repoPath === 'Vault - Projects').length;
+      el('count-work').textContent = notes.filter(n => n.repoPath === 'Vault - Work').length;
+    }
+
+    function renderList() {
+      const q = el('searchInput').value.trim().toLowerCase();
+      const filtered = notes.filter(n => {
+        if (activeScope !== 'all' && n.repoPath !== activeScope) return false;
+        if (!q) return true;
+        return (n.title || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q);
+      });
+
+      const list = el('notesList');
+      list.innerHTML = '';
+      if (filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color: var(--subtle); text-align:center; padding: 32px 12px; font-size: 13px;';
+        empty.textContent = q ? 'No matching vault items.' : 'No vault items in this section.';
+        list.appendChild(empty);
+        return;
+      }
+
+      for (const note of filtered) {
+        const card = document.createElement('div');
+        card.className = 'note-card' + (note.id === selectedId && !isNew ? ' active' : '');
+        card.onclick = () => selectNote(note, true);
+
+        const top = document.createElement('div');
+        top.className = 'note-card-top';
+
+        const title = document.createElement('div');
+        title.className = 'note-card-title';
+        title.textContent = note.title || 'Untitled';
+
+        const chip = document.createElement('span');
+        chip.className = 'scope-chip';
+        chip.textContent = shortScope(note.repoPath);
+
+        top.appendChild(title);
+        top.appendChild(chip);
+
+        const preview = document.createElement('div');
+        preview.className = 'note-card-preview';
+        preview.textContent = maskPreview(note.body);
+
+        const meta = document.createElement('div');
+        meta.className = 'note-card-meta';
+        meta.textContent = formatDate(note.updatedUtc);
+
+        card.appendChild(top);
+        card.appendChild(preview);
+        card.appendChild(meta);
+        list.appendChild(card);
+      }
+    }
+
+    function updateSecretBar() {
+      const val = extractSecretValue(el('bodyInput').value);
+      const bar = el('secretBar');
+      if (val) {
+        bar.style.display = 'flex';
+        el('secretPreview').textContent = revealed ? val : '•'.repeat(Math.min(Math.max(val.length, 12), 36));
+        el('toggleMaskBtn').textContent = revealed ? 'Hide Value' : 'Reveal Value';
+        el('toggleMaskBtn').style.display = '';
+        el('copyValueBtn').style.display = '';
+      } else {
+        bar.style.display = 'none';
+        el('toggleMaskBtn').style.display = 'none';
+        el('copyValueBtn').style.display = 'none';
+      }
+    }
+
+    function selectNote(note, resetReveal = true) {
+      selectedId = note.id;
+      isNew = false;
+      if (resetReveal) revealed = false;
+      el('emptyState').style.display = 'none';
+      el('editorContainer').style.display = 'flex';
+      el('scopeSelect').value = ['Vault - Personal', 'Vault - Projects', 'Vault - Work'].includes(note.repoPath)
+        ? note.repoPath
+        : 'Vault - Personal';
+      el('titleInput').value = note.title || '';
+      el('bodyInput').value = note.body || '';
+      el('deleteBtn').style.display = '';
+      updateSecretBar();
+      renderList();
+    }
+
+    function startNewNote() {
+      selectedId = null;
+      isNew = true;
+      revealed = true;
+      el('emptyState').style.display = 'none';
+      el('editorContainer').style.display = 'flex';
+      el('scopeSelect').value = activeScope === 'all' ? 'Vault - Projects' : activeScope;
+      el('titleInput').value = '';
+      el('bodyInput').value = 'Service: \nValue: \n';
+      el('deleteBtn').style.display = 'none';
+      updateSecretBar();
+      renderList();
+      el('titleInput').focus();
+    }
+
+    async function saveNote() {
+      const payload = {
+        repoPath: el('scopeSelect').value,
+        title: el('titleInput').value.trim() || 'Untitled',
+        body: el('bodyInput').value
+      };
+      try {
+        let res;
+        if (isNew || !selectedId) {
+          res = await fetch(API_BASE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+          });
+        } else {
+          res = await fetch(`${API_BASE}/${selectedId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+          });
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const saved = await res.json();
+        selectedId = saved.id;
+        isNew = false;
+        showToast('Saved to xRepoNotes Vault');
+        await loadNotes();
+      } catch (err) {
+        showToast('Save failed: ' + err.message);
+      }
+    }
+
+    async function deleteNote() {
+      if (!selectedId || isNew) return;
+      if (!confirm('Delete this vault item?')) return;
+      try {
+        const res = await fetch(`${API_BASE}/${selectedId}`, {
+          method: 'DELETE',
+          credentials: 'same-origin'
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        selectedId = null;
+        isNew = false;
+        el('editorContainer').style.display = 'none';
+        el('emptyState').style.display = 'flex';
+        showToast('Deleted vault item');
+        await loadNotes();
+      } catch (err) {
+        showToast('Delete failed: ' + err.message);
+      }
+    }
+
+    el('navList').addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-item');
+      if (!btn) return;
+      activeScope = btn.dataset.scope;
+      document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b === btn));
+      renderList();
+    });
+
+    el('searchInput').addEventListener('input', renderList);
+    el('newNoteBtn').addEventListener('click', startNewNote);
+    el('refreshBtn').addEventListener('click', loadNotes);
+    el('saveBtn').addEventListener('click', saveNote);
+    el('deleteBtn').addEventListener('click', deleteNote);
+    el('bodyInput').addEventListener('input', updateSecretBar);
+
+    el('toggleMaskBtn').addEventListener('click', () => {
+      revealed = !revealed;
+      updateSecretBar();
+    });
+
+    el('copyValueBtn').addEventListener('click', async () => {
+      const val = extractSecretValue(el('bodyInput').value);
+      if (!val) return;
+      await navigator.clipboard.writeText(val);
+      showToast('Copied value to clipboard');
+    });
+
+    el('copyAllBtn').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(el('bodyInput').value);
+      showToast('Copied note to clipboard');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (el('editorContainer').style.display !== 'none') {
+          e.preventDefault();
+          saveNote();
+        }
+      }
+    });
+
+    loadNotes();
+  </script>
+</body>
+</html>

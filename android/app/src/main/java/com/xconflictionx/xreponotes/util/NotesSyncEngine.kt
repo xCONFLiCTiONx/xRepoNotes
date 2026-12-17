@@ -254,6 +254,22 @@ object NotesSyncEngine {
         obj.optInt("purged", 0)
     }
 
+    fun getCachedRepositories(context: Context): List<ServerRepository> {
+        val prefs = context.getSharedPreferences("xreponotes_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("cached_server_repositories", null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                val item = array.optJSONObject(i) ?: return@mapNotNull null
+                val path = item.optString("path", "").trim()
+                val name = item.optString("name", "").trim()
+                if (path.isNotBlank()) ServerRepository(path, name.ifBlank { projectLabel(path) }) else null
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     suspend fun getRepositories(
         serverUrlInput: String? = null,
         apiKeyInput: String? = null,
@@ -264,11 +280,18 @@ object NotesSyncEngine {
         val serverUrl = (serverUrlInput ?: prefs.getString(PREF_KEY_SERVER_URL, legacyPrefs.getString(PREF_KEY_SERVER_URL, DEFAULT_SERVER_URL)) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
         val apiKey = (apiKeyInput ?: ApiKeyStore.read(context)).orEmpty().trim()
         if (serverUrl.isBlank() || apiKey.isBlank()) return@withContext emptyList()
-        val array = JSONArray(request("$serverUrl/api/repositories", "GET", apiKey))
-        (0 until array.length()).map { i ->
+        val rawJson = request("$serverUrl/api/repositories", "GET", apiKey)
+        val array = JSONArray(rawJson)
+        val repos = (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
-            ServerRepository(item.optString("path", ""), item.optString("name", ""))
+            val path = item.optString("path", "").trim()
+            val name = item.optString("name", "").trim()
+            ServerRepository(path, name.ifBlank { projectLabel(path) })
         }.filter { it.path.isNotBlank() }
+        if (repos.isNotEmpty()) {
+            prefs.edit().putString("cached_server_repositories", rawJson).apply()
+        }
+        repos
     }
 
     private data class ServerNote(

@@ -71,6 +71,17 @@ app.Use(async (context, next) =>
         return;
     }
 
+    var isVaultPath = context.Request.Path.StartsWithSegments("/vault", StringComparison.OrdinalIgnoreCase);
+    if (isVaultPath &&
+        context.Request.Headers.TryGetValue("Remote-User", out var remoteUser) &&
+        !string.IsNullOrWhiteSpace(remoteUser.ToString()))
+    {
+        context.Response.Headers["Cache-Control"] = "no-store";
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        await next();
+        return;
+    }
+
     string? suppliedKey = null;
     if (context.Request.Headers.TryGetValue("X-RepoNotes-Key", out var headerKey))
         suppliedKey = headerKey.ToString().Trim();
@@ -125,6 +136,206 @@ app.Use(async (context, next) =>
     context.Response.Headers["Cache-Control"] = "no-store";
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
     await next();
+});
+
+app.MapGet("/vault", (IWebHostEnvironment env) =>
+{
+    var filePath = Path.Combine(env.ContentRootPath, "wwwroot", "vault", "index.html");
+    if (!File.Exists(filePath))
+        filePath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "vault", "index.html");
+    if (!File.Exists(filePath))
+        return Results.NotFound("Vault UI not found.");
+    return Results.File(filePath, "text/html; charset=utf-8");
+});
+
+static string NormalizeVaultRepoPath(string? repoPath)
+{
+    var p = (repoPath ?? "").Trim();
+    if (string.Equals(p, "Vault - Projects", StringComparison.OrdinalIgnoreCase)) return "Vault - Projects";
+    if (string.Equals(p, "Vault - Work", StringComparison.OrdinalIgnoreCase)) return "Vault - Work";
+    return "Vault - Personal";
+}
+
+app.MapGet("/vault/api/notes", async (CancellationToken ct) =>
+{
+    var notes = new List<NoteDto>();
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = """
+        SELECT id, repo_path, title, body, created_utc, updated_utc
+        FROM notes
+        WHERE repo_path LIKE 'Vault - %'
+        ORDER BY updated_utc DESC, id DESC
+        """;
+    await using var reader = await cmd.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+    {
+        notes.Add(new NoteDto(
+            reader.GetInt64(0),
+            reader.IsDBNull(1) ? "Vault - Personal" : reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3),
+            DateTimeOffset.Parse(reader.GetString(4)),
+            DateTimeOffset.Parse(reader.GetString(5))));
+    }
+    return Results.Ok(notes);
+});
+
+app.MapPost("/vault/api/notes", async (SaveNoteRequest request, CancellationToken ct) =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var repoPath = NormalizeVaultRepoPath(request.RepoPath);
+    var title = (request.Title ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(title)) title = "Untitled";
+    var body = request.Body ?? "";
+
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
+    await using var cmd = db.CreateCommand();
+    cmd.Transaction = tx;
+    cmd.CommandText = """
+        INSERT INTO notes(repo_path, title, body, created_utc, updated_utc, revision)
+        VALUES($repo, $title, $body, $created, $updated, $rev);
+        SELECT last_insert_rowid();
+        """;
+    cmd.Parameters.AddWithValue("$repo", repoPath);
+    cmd.Parameters.AddWithValue("$title", title);
+    cmd.Parameters.AddWithValue("$body", body);
+    cmd.Parameters.AddWithValue("$created", now.ToString("O"));
+    cmd.Parameters.AddWithValue("$updated", now.ToString("O"));
+    cmd.Parameters.AddWithValue("$rev", rev);
+    var id = (long)(await cmd.ExecuteScalarAsync(ct))!;
+    await tx.CommitAsync(ct);
+    return Results.Created($"/vault/api/notes/{id}", new NoteDto(id, repoPath, title, body, now, now));
+});
+
+app.MapPut("/vault/api/notes/{id:long}", async (long id, SaveNoteRequest request, CancellationToken ct) =>
+{
+    var updated = DateTimeOffset.UtcNow;
+    var repoPath = NormalizeVaultRepoPath(request.RepoPath);
+    var title = (request.Title ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(title)) title = "Untitled";
+    var body = request.Body ?? "";
+
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+    var rev = await NextRevisionAsync(db, tx, ct);
+    await using var cmd = db.CreateCommand();
+    cmd.Transaction = tx;
+    cmd.CommandText = """
+        UPDATE notes
+        SET repo_path=$repo, title=$title, body=$body, updated_utc=$updated, revision=$rev
+        WHERE id=$id AND repo_path LIKE 'Vault - %';
+        """;
+    cmd.Parameters.AddWithValue("$repo", repoPath);
+    cmd.Parameters.AddWithValue("$title", title);
+    cmd.Parameters.AddWithValue("$body", body);
+    cmd.Parameters.AddWithValue("$updated", updated.ToString("O"));
+    cmd.Parameters.AddWithValue("$rev", rev);
+    cmd.Parameters.AddWithValue("$id", id);
+    var changed = await cmd.ExecuteNonQueryAsync(ct);
+    if (changed == 0)
+    {
+        await tx.RollbackAsync(ct);
+        return Results.NotFound();
+    }
+
+    await using var createdCmd = db.CreateCommand();
+    createdCmd.Transaction = tx;
+    createdCmd.CommandText = "SELECT created_utc FROM notes WHERE id=$id";
+    createdCmd.Parameters.AddWithValue("$id", id);
+    var createdUtc = DateTimeOffset.Parse((string)(await createdCmd.ExecuteScalarAsync(ct))!);
+    await tx.CommitAsync(ct);
+    return Results.Ok(new NoteDto(id, repoPath, title, body, createdUtc, updated));
+});
+
+app.MapDelete("/vault/api/notes/{id:long}", async (long id, CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var tx = (SqliteTransaction)await db.BeginTransactionAsync(ct);
+
+    string? repoPath = null;
+    string title = "";
+    string body = "";
+    string createdUtc = "";
+    string updatedUtc = "";
+    bool found = false;
+
+    await using (var selectCmd = db.CreateCommand())
+    {
+        selectCmd.Transaction = tx;
+        selectCmd.CommandText = """
+            SELECT repo_path, title, body, created_utc, updated_utc
+            FROM notes
+            WHERE id=$id AND repo_path LIKE 'Vault - %';
+            """;
+        selectCmd.Parameters.AddWithValue("$id", id);
+        await using var reader = await selectCmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+            found = true;
+            repoPath = reader.IsDBNull(0) ? null : reader.GetString(0);
+            title = reader.GetString(1);
+            body = reader.GetString(2);
+            createdUtc = reader.GetString(3);
+            updatedUtc = reader.GetString(4);
+        }
+    }
+
+    if (!found)
+    {
+        await tx.RollbackAsync(ct);
+        return Results.NotFound();
+    }
+
+    var deletedUtc = DateTimeOffset.UtcNow.ToString("O");
+    var rev = await NextRevisionAsync(db, tx, ct);
+
+    await using (var binCmd = db.CreateCommand())
+    {
+        binCmd.Transaction = tx;
+        binCmd.CommandText = """
+            INSERT INTO recycle_bin(original_note_id, repo_path, title, body, created_utc, updated_utc, deleted_utc)
+            VALUES($origId, $repo, $title, $body, $created, $updated, $deleted);
+            """;
+        binCmd.Parameters.AddWithValue("$origId", id);
+        binCmd.Parameters.AddWithValue("$repo", (object?)repoPath ?? DBNull.Value);
+        binCmd.Parameters.AddWithValue("$title", title);
+        binCmd.Parameters.AddWithValue("$body", body);
+        binCmd.Parameters.AddWithValue("$created", createdUtc);
+        binCmd.Parameters.AddWithValue("$updated", updatedUtc);
+        binCmd.Parameters.AddWithValue("$deleted", deletedUtc);
+        await binCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await using (var delCmd = db.CreateCommand())
+    {
+        delCmd.Transaction = tx;
+        delCmd.CommandText = "DELETE FROM notes WHERE id=$id;";
+        delCmd.Parameters.AddWithValue("$id", id);
+        await delCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await using (var tombCmd = db.CreateCommand())
+    {
+        tombCmd.Transaction = tx;
+        tombCmd.CommandText = """
+            INSERT OR REPLACE INTO deleted_notes(id, deleted_utc, revision)
+            VALUES($id, $deleted, $rev);
+            """;
+        tombCmd.Parameters.AddWithValue("$id", id);
+        tombCmd.Parameters.AddWithValue("$deleted", deletedUtc);
+        tombCmd.Parameters.AddWithValue("$rev", rev);
+        await tombCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await tx.CommitAsync(ct);
+    return Results.NoContent();
 });
 
 app.MapGet("/api/notes/deletions", async (string? since, CancellationToken ct) =>

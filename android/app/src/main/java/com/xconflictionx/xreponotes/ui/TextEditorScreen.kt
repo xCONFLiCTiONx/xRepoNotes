@@ -245,13 +245,27 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             .distinctBy { it.lowercase() }
     }
 
-    val availableRepos = remember(notebook, repoNotes) {
+    var serverRepos by remember { mutableStateOf(NotesSyncEngine.getCachedRepositories(context)) }
+    LaunchedEffect(isProjectsNotebook) {
+        if (isProjectsNotebook) {
+            try {
+                val fetched = NotesSyncEngine.getRepositories(context = context)
+                if (fetched.isNotEmpty()) serverRepos = fetched
+            } catch (_: Exception) {
+                // Keep cached list if offline.
+            }
+        }
+    }
+
+    val availableRepos = remember(notebook, repoNotes, serverRepos) {
+        val fromServer = serverRepos.map { it.name.ifBlank { projectLabel(it.path) } }
         val fromNotebook = notebook.sections.map { projectLabel(it.repoPath.ifBlank { it.title }) }
         val fromDb = repoNotes.filter { isProjectsRepoPath(it.repoPath) }.map { projectLabel(it.repoPath) }
-        (fromNotebook + fromDb)
+        (fromServer + fromNotebook + fromDb)
             .map { it.trim() }
             .filter { it.isNotBlank() && !it.equals("General", true) && !it.equals("All notes", true) && !it.equals("All repos", true) && !it.equals(PROJECTS_NOTEBOOK_REPO_PATH, true) }
             .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
     }
 
     fun createNewNoteInActiveNotebook(targetRepoOrTab: String = "") {
@@ -297,10 +311,13 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                     if (matchedExisting != null) {
                         matchedExisting
                     } else {
+                        val serverPath = serverRepos.firstOrNull {
+                            it.name.equals(chosenRepoOrTab, true) || projectLabel(it.path).equals(chosenRepoOrTab, true)
+                        }?.path
                         val dbPath = repoNotes.firstOrNull {
                             isProjectsRepoPath(it.repoPath) && projectLabel(it.repoPath).equals(chosenRepoOrTab, true)
                         }?.repoPath
-                        val resolvedPath = dbPath ?: chosenRepoOrTab.trim()
+                        val resolvedPath = serverPath ?: dbPath ?: chosenRepoOrTab.trim()
                         NoteSection(
                             id = "project-" + UUID.nameUUIDFromBytes(resolvedPath.toByteArray(Charsets.UTF_8)).toString(),
                             title = projectLabel(resolvedPath),
@@ -877,7 +894,14 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     }
                                 } else {
                                     Text(notebook.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    TextButton(onClick = { createNewNoteInActiveNotebook() }) {
+                                    TextButton(onClick = {
+                                        if (isProjectsNotebook && (selectedTab == "All repos" || selectedTab == "All notes")) {
+                                            dialogValue = ""
+                                            dialog = "choose_repo_for_new_note"
+                                        } else {
+                                            createNewNoteInActiveNotebook()
+                                        }
+                                    }) {
                                         Icon(Icons.Default.Add, null)
                                         Text("New note")
                                     }
@@ -922,15 +946,6 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                 label = { Text(repoName) }
                                             )
                                         }
-
-                                        AssistChip(
-                                            onClick = {
-                                                dialogValue = ""
-                                                dialog = "new_project_repo"
-                                            },
-                                            label = { Text("+ New Repo") },
-                                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) }
-                                        )
                                     } else {
                                         FilterChip(
                                             selected = selectedTab == "All notes",
@@ -2223,82 +2238,50 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             },
             dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
         )
-        "new_project_repo" -> AlertDialog(
-            onDismissRequest = { dialog = "" },
-            title = { Text("New Project Repository") },
-            text = {
-                OutlinedTextField(
-                    value = dialogValue,
-                    onValueChange = { dialogValue = it },
-                    label = { Text("Repository Name / Path") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val newRepo = dialogValue.trim()
-                    if (newRepo.isNotBlank()) {
-                        selectedTab = newRepo
-                        dialog = ""
-                    } else {
-                        Toast.makeText(context, "Repository name cannot be blank", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
-        )
-        "new_project_repo_note" -> AlertDialog(
-            onDismissRequest = { dialog = "" },
-            title = { Text("New Repository & Note") },
-            text = {
-                OutlinedTextField(
-                    value = dialogValue,
-                    onValueChange = { dialogValue = it },
-                    label = { Text("Repository Name / Path") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val newRepo = dialogValue.trim()
-                    if (newRepo.isNotBlank()) {
-                        dialog = ""
-                        selectedTab = newRepo
-                        createNewNoteInActiveNotebook(newRepo)
-                    } else {
-                        Toast.makeText(context, "Repository name cannot be blank", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Create & Note") }
-            },
-            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
-        )
         "choose_repo_for_new_note" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text("Select Repository for Note") },
+            title = { Text("Select Project for Note") },
             text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    availableRepos.forEach { repoName ->
-                        TextButton(
-                            onClick = {
-                                dialog = ""
-                                selectedTab = repoName
-                                createNewNoteInActiveNotebook(repoName)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(repoName, modifier = Modifier.fillMaxWidth()) }
-                    }
-                    TextButton(
-                        onClick = {
-                            dialogValue = ""
-                            dialog = "new_project_repo_note"
-                        },
+                val query = dialogValue.trim()
+                val filteredRepos = remember(availableRepos, query) {
+                    if (query.isBlank()) availableRepos
+                    else availableRepos.filter { it.contains(query, ignoreCase = true) }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dialogValue,
+                        onValueChange = { dialogValue = it },
+                        label = { Text("Filter projects") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("＋ New Repo…", modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) }
+                    )
+                    Column(
+                        Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (query.isBlank() || "General".contains(query, ignoreCase = true)) {
+                            TextButton(
+                                onClick = {
+                                    dialog = ""
+                                    selectedTab = "General"
+                                    createNewNoteInActiveNotebook("General")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("General", modifier = Modifier.fillMaxWidth()) }
+                        }
+                        filteredRepos.forEach { repoName ->
+                            TextButton(
+                                onClick = {
+                                    dialog = ""
+                                    selectedTab = repoName
+                                    createNewNoteInActiveNotebook(repoName)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(repoName, modifier = Modifier.fillMaxWidth()) }
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } }
