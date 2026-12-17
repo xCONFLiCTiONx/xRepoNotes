@@ -148,7 +148,7 @@ app.MapGet("/vault", (IWebHostEnvironment env) =>
     return Results.File(filePath, "text/html; charset=utf-8");
 });
 
-const string LockedVaultRepoPath = "Vault - Locked Vault";
+const string LockedVaultRepoPath = "Vault - Server Vault";
 
 app.MapGet("/vault/api/notes", async (CancellationToken ct) =>
 {

@@ -307,7 +307,7 @@ public sealed class RecycleBinNote
                 return string.IsNullOrWhiteSpace(sub) ? "Vault · Projects" : $"Vault · {Path.GetFileName(sub.TrimEnd('\\', '/'))}";
             }
             if (xRepoNotes.Services.Database.IsVaultWorkRepoPath(RepoPath)) return "Vault · Work";
-            if (xRepoNotes.Services.Database.IsVaultLockedRepoPath(RepoPath)) return "Vault · Locked Vault";
+            if (xRepoNotes.Services.Database.IsVaultLockedRepoPath(RepoPath)) return "Vault · Server Vault";
             if (xRepoNotes.Services.Database.IsWorkRepoPath(RepoPath))
             {
                 var tab = xRepoNotes.Services.Database.GetTabNameForScope(NoteScope.Work, RepoPath);

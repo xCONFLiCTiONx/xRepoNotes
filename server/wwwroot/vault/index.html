@@ -458,7 +458,7 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">Locked Vault</div>
+          <div class="brand-title">Server Vault</div>
           <div class="brand-sub">xRepoNotes Synced Secrets</div>
         </div>
       </div>
@@ -468,8 +468,8 @@
       <div>
         <div class="nav-section-label">Vault</div>
         <div class="nav-list" id="navList">
-          <button class="nav-item active" data-scope="Vault - Locked Vault">
-            <span>Locked Vault</span>
+          <button class="nav-item active" data-scope="Vault - Server Vault">
+            <span>Server Vault</span>
             <span class="nav-badge" id="count-all">0</span>
           </button>
         </div>
@@ -503,7 +503,7 @@
       <div id="editorContainer" style="display:none; flex-direction:column; height:100%;">
         <div class="editor-toolbar">
           <div class="toolbar-group">
-            <span class="scope-chip" style="font-size:12px; padding:4px 10px;">Locked Vault</span>
+            <span class="scope-chip" style="font-size:12px; padding:4px 10px;">Server Vault</span>
             <button class="btn btn-sm" id="toggleMaskBtn">Reveal Value</button>
             <button class="btn btn-sm" id="copyValueBtn">Copy Value</button>
             <button class="btn btn-sm" id="copyAllBtn">Copy All</button>
@@ -700,7 +700,7 @@
 
     async function saveNote() {
       const payload = {
-        repoPath: 'Vault - Locked Vault',
+        repoPath: 'Vault - Server Vault',
         title: el('titleInput').value.trim() || 'Untitled',
         body: el('bodyInput').value
       };

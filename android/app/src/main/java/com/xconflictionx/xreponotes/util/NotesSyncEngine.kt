@@ -73,7 +73,7 @@ object NotesSyncEngine {
                     if (sub.isBlank()) "Vault · Projects" else "Vault · ${projectLabel(sub)}"
                 }
                 isVaultWorkRepoPath(repoPath) -> "Vault · Work"
-                isVaultLockedRepoPath(repoPath) -> "Vault · Locked Vault"
+                isVaultLockedRepoPath(repoPath) -> "Vault · Server Vault"
                 isWorkRepoPath(repoPath) -> {
                     val tab = workTabLabel(repoPath)
                     if (tab.equals("General", true)) "Work Notebook" else "Work · $tab"

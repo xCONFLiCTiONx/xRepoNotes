@@ -965,7 +965,7 @@ public partial class MainWindow : Window
             NoteScope.VaultPersonal => "Vault — Personal",
             NoteScope.VaultProjects => "Vault — Projects",
             NoteScope.VaultWork => "Vault — Work",
-            NoteScope.VaultLocked => "Vault — Locked Vault",
+            NoteScope.VaultLocked => "Vault — Server Vault",
             _ => (RepoList.SelectedItem as SidebarEntry)?.Display ?? "Projects Notebook"
         };
         RefreshView();
@@ -1382,7 +1382,7 @@ public partial class MainWindow : Window
             NoteScope.VaultPersonal => "Vault — Personal",
             NoteScope.VaultProjects => "Vault — Projects",
             NoteScope.VaultWork => "Vault — Work",
-            NoteScope.VaultLocked => "Vault — Locked Vault",
+            NoteScope.VaultLocked => "Vault — Server Vault",
             _ => (RepoList.SelectedItem as SidebarEntry)?.Display ?? "Projects Notebook"
         };
 
@@ -2076,7 +2076,7 @@ public partial class MainWindow : Window
         var vaultWorkItem = new MenuItem { Header = "🔒 Vault — Work", IsEnabled = currentScope != NoteScope.VaultWork };
         vaultWorkItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultWork);
         menu.Items.Add(vaultWorkItem);
-        var vaultLockedItem = new MenuItem { Header = "🔒 Vault — Locked Vault", IsEnabled = currentScope != NoteScope.VaultLocked };
+        var vaultLockedItem = new MenuItem { Header = "🔒 Vault — Server Vault", IsEnabled = currentScope != NoteScope.VaultLocked };
         vaultLockedItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultLocked);
         menu.Items.Add(vaultLockedItem);
 

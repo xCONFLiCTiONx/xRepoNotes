@@ -37,7 +37,7 @@ public sealed class Database
     public const string VaultPersonalRepoPath = "Vault - Personal";
     public const string VaultProjectsRepoPath = "Vault - Projects";
     public const string VaultWorkRepoPath = "Vault - Work";
-    public const string VaultLockedRepoPath = "Vault - Locked Vault";
+    public const string VaultLockedRepoPath = "Vault - Server Vault";
 
     public const string WorkTabPrefix = WorkRepoPath + "::";
     public const string VaultPersonalPrefix = VaultPersonalRepoPath + "::";
@@ -138,6 +138,15 @@ public sealed class Database
                 string.Equals(trimmed, "General", StringComparison.OrdinalIgnoreCase))
                 return "";
             return trimmed;
+        }
+        if (scope is NoteScope.VaultPersonal or NoteScope.VaultWork or NoteScope.VaultLocked)
+        {
+            var unwrapped = UnwrapRepoPath(trimmed);
+            if (unwrapped.Length == 0 ||
+                IsSpecialScopeRepoPath(unwrapped) ||
+                string.Equals(unwrapped, "General", StringComparison.OrdinalIgnoreCase))
+                return "";
+            return unwrapped;
         }
         return UnwrapRepoPath(trimmed);
     }

@@ -12,7 +12,7 @@ const val WORK_NOTEBOOK_REPO_PATH = "Work Notebook"
 const val VAULT_PERSONAL_REPO_PATH = "Vault - Personal"
 const val VAULT_PROJECTS_REPO_PATH = "Vault - Projects"
 const val VAULT_WORK_REPO_PATH = "Vault - Work"
-const val VAULT_LOCKED_REPO_PATH = "Vault - Locked Vault"
+const val VAULT_LOCKED_REPO_PATH = "Vault - Server Vault"
 
 const val WORK_TAB_PREFIX = "$WORK_NOTEBOOK_REPO_PATH::"
 const val VAULT_PERSONAL_PREFIX = "$VAULT_PERSONAL_REPO_PATH::"

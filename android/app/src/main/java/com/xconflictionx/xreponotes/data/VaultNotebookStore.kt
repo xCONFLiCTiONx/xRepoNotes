@@ -64,7 +64,7 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
             NoteSection(id = SECTION_PERSONAL_ID, title = "Personal", repoPath = VAULT_PERSONAL_REPO_PATH),
             NoteSection(id = SECTION_PROJECTS_ID, title = "Projects", repoPath = VAULT_PROJECTS_REPO_PATH),
             NoteSection(id = SECTION_WORK_ID, title = "Work", repoPath = VAULT_WORK_REPO_PATH),
-            NoteSection(id = SECTION_LOCKED_ID, title = "Locked Vault", repoPath = VAULT_LOCKED_REPO_PATH)
+            NoteSection(id = SECTION_LOCKED_ID, title = "Server Vault", repoPath = VAULT_LOCKED_REPO_PATH)
         )
     )
 
@@ -112,7 +112,7 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
                 ),
                 NoteSection(
                     id = SECTION_LOCKED_ID,
-                    title = "Locked Vault",
+                    title = "Server Vault",
                     repoPath = VAULT_LOCKED_REPO_PATH,
                     pages = lockedPages
                 )
@@ -169,7 +169,7 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
             else -> SECTION_PERSONAL_ID
         }
         val targetTitle = when {
-            isLocked -> "Locked Vault"
+            isLocked -> "Server Vault"
             isWork -> "Work"
             isProjects -> "Projects"
             else -> "Personal"

@@ -522,7 +522,7 @@ object NotebookSyncEngine {
                     ),
                     NoteSection(
                         id = VaultNotebookStore.SECTION_LOCKED_ID,
-                        title = "Locked Vault",
+                        title = "Server Vault",
                         repoPath = VAULT_LOCKED_REPO_PATH,
                         pages = vaultLockedNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
                     )
