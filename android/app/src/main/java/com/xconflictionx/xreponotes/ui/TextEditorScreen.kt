@@ -541,6 +541,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
     fun isVaultTargetMatch(sec: NoteSection, targetTabName: String): Boolean {
         return when {
             targetTabName.equals("Work", true) || isVaultWorkRepoPath(targetTabName) -> isVaultWorkRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_WORK_ID
+            targetTabName.equals("Locked Vault", true) || isVaultLockedRepoPath(targetTabName) -> isVaultLockedRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_LOCKED_ID
             targetTabName.equals("Projects", true) || isVaultProjectsRepoPath(targetTabName) -> isVaultProjectsRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_PROJECTS_ID
             else -> isVaultPersonalRepoPath(sec.repoPath) || sec.id == VaultNotebookStore.SECTION_PERSONAL_ID
         }
@@ -858,6 +859,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     "Personal" -> isVaultPersonalRepoPath(item.first.repoPath)
                                     "Projects" -> isVaultProjectsRepoPath(item.first.repoPath)
                                     "Work" -> isVaultWorkRepoPath(item.first.repoPath)
+                                    "Locked Vault" -> isVaultLockedRepoPath(item.first.repoPath)
                                     else -> true
                                 }
                                 isProjectsNotebook -> when {
@@ -920,7 +922,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (isVaultNotebook) {
-                                        listOf("All notes", "Personal", "Projects", "Work").forEach { tabName ->
+                                        listOf("All notes", "Personal", "Projects", "Work", "Locked Vault").forEach { tabName ->
                                             FilterChip(
                                                 selected = selectedTab == tabName,
                                                 onClick = { selectedTab = tabName },
@@ -2085,7 +2087,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
             val activeSectionsOrTabs = when {
                 isProjectsNotebook -> listOf("General") + availableRepos
                 isWorkNotebook -> availableTabs
-                isVaultNotebook -> listOf("Personal", "Projects", "Work")
+                isVaultNotebook -> listOf("Personal", "Projects", "Work", "Locked Vault")
                 else -> availableTabs
             }
 

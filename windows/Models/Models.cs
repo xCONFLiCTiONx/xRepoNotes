@@ -12,7 +12,8 @@ public enum NoteScope
     Work,
     VaultPersonal,
     VaultProjects,
-    VaultWork
+    VaultWork,
+    VaultLocked
 }
 
 public static class RepoColors
@@ -208,7 +209,7 @@ public sealed class NoteVM : INotifyPropertyChanged
         string.Equals(EffectiveRepoPath, xRepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase)
             ? "General"
             : Path.GetFileName(EffectiveRepoPath.TrimEnd('\\', '/'));
-    public bool IsInVault => xRepoNotes.Services.Database.IsVaultPersonalRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultProjectsRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultWorkRepoPath(_repo);
+    public bool IsInVault => xRepoNotes.Services.Database.IsVaultPersonalRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultProjectsRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultWorkRepoPath(_repo) || xRepoNotes.Services.Database.IsVaultLockedRepoPath(_repo);
     public string VaultActionText => IsInVault ? "↩ Restore" : "🔒 Vault";
     public string VaultActionToolTip => IsInVault ? "Move note out of Vault" : "Send note to Vault";
     public Brush AccentBrush => RepoColors.For(EffectiveRepoPath).accent;
@@ -306,6 +307,7 @@ public sealed class RecycleBinNote
                 return string.IsNullOrWhiteSpace(sub) ? "Vault · Projects" : $"Vault · {Path.GetFileName(sub.TrimEnd('\\', '/'))}";
             }
             if (xRepoNotes.Services.Database.IsVaultWorkRepoPath(RepoPath)) return "Vault · Work";
+            if (xRepoNotes.Services.Database.IsVaultLockedRepoPath(RepoPath)) return "Vault · Locked Vault";
             if (xRepoNotes.Services.Database.IsWorkRepoPath(RepoPath))
             {
                 var tab = xRepoNotes.Services.Database.GetTabNameForScope(NoteScope.Work, RepoPath);

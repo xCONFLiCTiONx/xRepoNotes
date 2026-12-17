@@ -16,6 +16,7 @@ import com.xconflictionx.xreponotes.data.RepoNote
 import com.xconflictionx.xreponotes.data.VAULT_PERSONAL_REPO_PATH
 import com.xconflictionx.xreponotes.data.VAULT_PROJECTS_REPO_PATH
 import com.xconflictionx.xreponotes.data.VAULT_WORK_REPO_PATH
+import com.xconflictionx.xreponotes.data.VAULT_LOCKED_REPO_PATH
 import com.xconflictionx.xreponotes.data.WORK_NOTEBOOK_REPO_PATH
 import com.xconflictionx.xreponotes.data.encodePersonalTabRepoPath
 import com.xconflictionx.xreponotes.data.encodeWorkTabRepoPath
@@ -26,6 +27,7 @@ import com.xconflictionx.xreponotes.data.isVaultPersonalRepoPath
 import com.xconflictionx.xreponotes.data.isVaultProjectsRepoPath
 import com.xconflictionx.xreponotes.data.isVaultRepoPath
 import com.xconflictionx.xreponotes.data.isVaultWorkRepoPath
+import com.xconflictionx.xreponotes.data.isVaultLockedRepoPath
 import com.xconflictionx.xreponotes.data.isWorkRepoPath
 import com.xconflictionx.xreponotes.data.projectLabel
 import com.xconflictionx.xreponotes.data.workTabLabel
@@ -257,6 +259,7 @@ object NotebookSyncEngine {
             for (section in vaultNotebook.sections) {
                 val targetRepoPath = when {
                     section.id == VaultNotebookStore.SECTION_WORK_ID || isVaultWorkRepoPath(section.repoPath) -> VAULT_WORK_REPO_PATH
+                    section.id == VaultNotebookStore.SECTION_LOCKED_ID || isVaultLockedRepoPath(section.repoPath) -> VAULT_LOCKED_REPO_PATH
                     section.id == VaultNotebookStore.SECTION_PROJECTS_ID || isVaultProjectsRepoPath(section.repoPath) -> VAULT_PROJECTS_REPO_PATH
                     else -> VAULT_PERSONAL_REPO_PATH
                 }
@@ -322,6 +325,12 @@ object NotebookSyncEngine {
                 } else if (isVaultWorkRepoPath(record.repoPath)) {
                     if (record.repoPath != VAULT_WORK_REPO_PATH) {
                         val updated = record.copy(repoPath = VAULT_WORK_REPO_PATH, isDirty = true)
+                        database.updateNote(updated)
+                        updated
+                    } else record
+                } else if (isVaultLockedRepoPath(record.repoPath)) {
+                    if (record.repoPath != VAULT_LOCKED_REPO_PATH) {
+                        val updated = record.copy(repoPath = VAULT_LOCKED_REPO_PATH, isDirty = true)
                         database.updateNote(updated)
                         updated
                     } else record
@@ -489,6 +498,7 @@ object NotebookSyncEngine {
             val vaultPersonalNotes = canonicalRecords.filter { isVaultPersonalRepoPath(it.repoPath) }
             val vaultProjectsNotes = canonicalRecords.filter { isVaultProjectsRepoPath(it.repoPath) }
             val vaultWorkNotes = canonicalRecords.filter { isVaultWorkRepoPath(it.repoPath) }
+            val vaultLockedNotes = canonicalRecords.filter { isVaultLockedRepoPath(it.repoPath) }
             val rebuiltVault = vaultNotebook.copy(
                 title = VaultNotebookStore.VAULT_TITLE,
                 sections = listOf(
@@ -509,6 +519,12 @@ object NotebookSyncEngine {
                         title = "Work",
                         repoPath = VAULT_WORK_REPO_PATH,
                         pages = vaultWorkNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
+                    ),
+                    NoteSection(
+                        id = VaultNotebookStore.SECTION_LOCKED_ID,
+                        title = "Locked Vault",
+                        repoPath = VAULT_LOCKED_REPO_PATH,
+                        pages = vaultLockedNotes.map { it.toPage() }.ifEmpty { listOf(NotePage()) }
                     )
                 )
             )

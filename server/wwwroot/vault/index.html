@@ -458,31 +458,19 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">xRepoNotes Vault</div>
-          <div class="brand-sub">Synced Secrets &amp; Keys</div>
+          <div class="brand-title">Locked Vault</div>
+          <div class="brand-sub">xRepoNotes Synced Secrets</div>
         </div>
       </div>
 
       <button class="btn btn-primary" id="newNoteBtn">+ New Vault Item</button>
 
       <div>
-        <div class="nav-section-label">Vault Sections</div>
+        <div class="nav-section-label">Vault</div>
         <div class="nav-list" id="navList">
-          <button class="nav-item active" data-scope="all">
-            <span>All Vault</span>
+          <button class="nav-item active" data-scope="Vault - Locked Vault">
+            <span>Locked Vault</span>
             <span class="nav-badge" id="count-all">0</span>
-          </button>
-          <button class="nav-item" data-scope="Vault - Personal">
-            <span>Personal</span>
-            <span class="nav-badge" id="count-personal">0</span>
-          </button>
-          <button class="nav-item" data-scope="Vault - Projects">
-            <span>Projects</span>
-            <span class="nav-badge" id="count-projects">0</span>
-          </button>
-          <button class="nav-item" data-scope="Vault - Work">
-            <span>Work</span>
-            <span class="nav-badge" id="count-work">0</span>
           </button>
         </div>
       </div>
@@ -515,11 +503,7 @@
       <div id="editorContainer" style="display:none; flex-direction:column; height:100%;">
         <div class="editor-toolbar">
           <div class="toolbar-group">
-            <select id="scopeSelect" class="select-input">
-              <option value="Vault - Personal">Vault - Personal</option>
-              <option value="Vault - Projects">Vault - Projects</option>
-              <option value="Vault - Work">Vault - Work</option>
-            </select>
+            <span class="scope-chip" style="font-size:12px; padding:4px 10px;">Locked Vault</span>
             <button class="btn btn-sm" id="toggleMaskBtn">Reveal Value</button>
             <button class="btn btn-sm" id="copyValueBtn">Copy Value</button>
             <button class="btn btn-sm" id="copyAllBtn">Copy All</button>
@@ -618,15 +602,11 @@
 
     function updateCounts() {
       el('count-all').textContent = notes.length;
-      el('count-personal').textContent = notes.filter(n => n.repoPath === 'Vault - Personal').length;
-      el('count-projects').textContent = notes.filter(n => n.repoPath === 'Vault - Projects').length;
-      el('count-work').textContent = notes.filter(n => n.repoPath === 'Vault - Work').length;
     }
 
     function renderList() {
       const q = el('searchInput').value.trim().toLowerCase();
       const filtered = notes.filter(n => {
-        if (activeScope !== 'all' && n.repoPath !== activeScope) return false;
         if (!q) return true;
         return (n.title || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q);
       });
@@ -697,9 +677,6 @@
       if (resetReveal) revealed = false;
       el('emptyState').style.display = 'none';
       el('editorContainer').style.display = 'flex';
-      el('scopeSelect').value = ['Vault - Personal', 'Vault - Projects', 'Vault - Work'].includes(note.repoPath)
-        ? note.repoPath
-        : 'Vault - Personal';
       el('titleInput').value = note.title || '';
       el('bodyInput').value = note.body || '';
       el('deleteBtn').style.display = '';
@@ -713,7 +690,6 @@
       revealed = true;
       el('emptyState').style.display = 'none';
       el('editorContainer').style.display = 'flex';
-      el('scopeSelect').value = activeScope === 'all' ? 'Vault - Projects' : activeScope;
       el('titleInput').value = '';
       el('bodyInput').value = 'Service: \nValue: \n';
       el('deleteBtn').style.display = 'none';
@@ -724,7 +700,7 @@
 
     async function saveNote() {
       const payload = {
-        repoPath: el('scopeSelect').value,
+        repoPath: 'Vault - Locked Vault',
         title: el('titleInput').value.trim() || 'Untitled',
         body: el('bodyInput').value
       };

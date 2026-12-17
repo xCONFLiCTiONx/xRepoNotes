@@ -148,13 +148,7 @@ app.MapGet("/vault", (IWebHostEnvironment env) =>
     return Results.File(filePath, "text/html; charset=utf-8");
 });
 
-static string NormalizeVaultRepoPath(string? repoPath)
-{
-    var p = (repoPath ?? "").Trim();
-    if (string.Equals(p, "Vault - Projects", StringComparison.OrdinalIgnoreCase)) return "Vault - Projects";
-    if (string.Equals(p, "Vault - Work", StringComparison.OrdinalIgnoreCase)) return "Vault - Work";
-    return "Vault - Personal";
-}
+const string LockedVaultRepoPath = "Vault - Locked Vault";
 
 app.MapGet("/vault/api/notes", async (CancellationToken ct) =>
 {
@@ -165,15 +159,16 @@ app.MapGet("/vault/api/notes", async (CancellationToken ct) =>
     cmd.CommandText = """
         SELECT id, repo_path, title, body, created_utc, updated_utc
         FROM notes
-        WHERE repo_path LIKE 'Vault - %'
+        WHERE repo_path = $repo
         ORDER BY updated_utc DESC, id DESC
         """;
+    cmd.Parameters.AddWithValue("$repo", LockedVaultRepoPath);
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
         notes.Add(new NoteDto(
             reader.GetInt64(0),
-            reader.IsDBNull(1) ? "Vault - Personal" : reader.GetString(1),
+            reader.IsDBNull(1) ? LockedVaultRepoPath : reader.GetString(1),
             reader.GetString(2),
             reader.GetString(3),
             DateTimeOffset.Parse(reader.GetString(4)),
@@ -185,7 +180,7 @@ app.MapGet("/vault/api/notes", async (CancellationToken ct) =>
 app.MapPost("/vault/api/notes", async (SaveNoteRequest request, CancellationToken ct) =>
 {
     var now = DateTimeOffset.UtcNow;
-    var repoPath = NormalizeVaultRepoPath(request.RepoPath);
+    var repoPath = LockedVaultRepoPath;
     var title = (request.Title ?? "").Trim();
     if (string.IsNullOrWhiteSpace(title)) title = "Untitled";
     var body = request.Body ?? "";
@@ -215,7 +210,7 @@ app.MapPost("/vault/api/notes", async (SaveNoteRequest request, CancellationToke
 app.MapPut("/vault/api/notes/{id:long}", async (long id, SaveNoteRequest request, CancellationToken ct) =>
 {
     var updated = DateTimeOffset.UtcNow;
-    var repoPath = NormalizeVaultRepoPath(request.RepoPath);
+    var repoPath = LockedVaultRepoPath;
     var title = (request.Title ?? "").Trim();
     if (string.IsNullOrWhiteSpace(title)) title = "Untitled";
     var body = request.Body ?? "";
@@ -229,7 +224,7 @@ app.MapPut("/vault/api/notes/{id:long}", async (long id, SaveNoteRequest request
     cmd.CommandText = """
         UPDATE notes
         SET repo_path=$repo, title=$title, body=$body, updated_utc=$updated, revision=$rev
-        WHERE id=$id AND repo_path LIKE 'Vault - %';
+        WHERE id=$id AND repo_path=$repo;
         """;
     cmd.Parameters.AddWithValue("$repo", repoPath);
     cmd.Parameters.AddWithValue("$title", title);
@@ -272,9 +267,10 @@ app.MapDelete("/vault/api/notes/{id:long}", async (long id, CancellationToken ct
         selectCmd.CommandText = """
             SELECT repo_path, title, body, created_utc, updated_utc
             FROM notes
-            WHERE id=$id AND repo_path LIKE 'Vault - %';
+            WHERE id=$id AND repo_path=$repo;
             """;
         selectCmd.Parameters.AddWithValue("$id", id);
+        selectCmd.Parameters.AddWithValue("$repo", LockedVaultRepoPath);
         await using var reader = await selectCmd.ExecuteReaderAsync(ct);
         if (await reader.ReadAsync(ct))
         {

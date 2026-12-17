@@ -331,6 +331,8 @@
                                         BorderThickness="0" Margin="2,0,0,0" Click="VaultProjectsMode_Click"/>
                                 <Button x:Name="VaultWorkButton" Content="Work" Padding="10,4" FontSize="12"
                                         BorderThickness="0" Margin="2,0,0,0" Click="VaultWorkMode_Click"/>
+                                <Button x:Name="VaultLockedButton" Content="Locked Vault" Padding="10,4" FontSize="12"
+                                        BorderThickness="0" Margin="2,0,0,0" Click="VaultLockedMode_Click"/>
                             </StackPanel>
                         </Border>
                     </Grid>

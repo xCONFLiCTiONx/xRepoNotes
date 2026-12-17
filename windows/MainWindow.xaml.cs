@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private Database _vaultPersonalDb = null!;
     private Database _vaultProjectsDb = null!;
     private Database _vaultWorkDb = null!;
+    private Database _vaultLockedDb = null!;
 
     private readonly ObservableCollection<NoteVM> _notes = [];
     private readonly ObservableCollection<NoteVM> _projectsNotes = [];
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<NoteVM> _vaultPersonalNotes = [];
     private readonly ObservableCollection<NoteVM> _vaultProjectsNotes = [];
     private readonly ObservableCollection<NoteVM> _vaultWorkNotes = [];
+    private readonly ObservableCollection<NoteVM> _vaultLockedNotes = [];
     private readonly ObservableCollection<RecycleBinNote> _recycleBinNotes = [];
 
     private readonly ObservableCollection<SidebarEntry> _entries = [];
@@ -41,13 +43,14 @@ public partial class MainWindow : Window
     private readonly ListCollectionView _vaultPersonalView;
     private readonly ListCollectionView _vaultProjectsView;
     private readonly ListCollectionView _vaultWorkView;
+    private readonly ListCollectionView _vaultLockedView;
     private readonly ListCollectionView _recycleBinView;
     private readonly ListCollectionView _entryView;
     private readonly ListCollectionView _tabEntryView;
 
     private NoteScope _activeScope = NoteScope.Personal;
     private NoteScope _lastNonVaultScope = NoteScope.Personal;
-    private bool _isVaultMode => _activeScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+    private bool _isVaultMode => _activeScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork or NoteScope.VaultLocked;
     private bool _isRecycleBinMode;
     private bool _loadingRecycleBin;
     private int _recycleBinTotalCount;
@@ -104,6 +107,7 @@ public partial class MainWindow : Window
         _vaultPersonalDb = new Database(remoteEnabled: true, databaseFileName: "vault_personal.db", scope: NoteScope.VaultPersonal);
         _vaultProjectsDb = new Database(remoteEnabled: true, databaseFileName: "vault_projects.db", scope: NoteScope.VaultProjects);
         _vaultWorkDb = new Database(remoteEnabled: true, databaseFileName: "vault_work.db", scope: NoteScope.VaultWork);
+        _vaultLockedDb = new Database(remoteEnabled: true, databaseFileName: "vault_locked.db", scope: NoteScope.VaultLocked);
         SyncRemoteDbSettings();
         AutoBackupService.Initialize(_db);
 
@@ -120,6 +124,7 @@ public partial class MainWindow : Window
         _vaultPersonalView = CreateNoteView(_vaultPersonalNotes, ScopedNoteFilter);
         _vaultProjectsView = CreateNoteView(_vaultProjectsNotes, ScopedNoteFilter);
         _vaultWorkView = CreateNoteView(_vaultWorkNotes, ScopedNoteFilter);
+        _vaultLockedView = CreateNoteView(_vaultLockedNotes, ScopedNoteFilter);
         NotesList.ItemsSource = _view;
 
         _recycleBinView = new ListCollectionView(_recycleBinNotes) { Filter = RecycleBinFilter };
@@ -152,7 +157,8 @@ public partial class MainWindow : Window
                     (db: _workDb, target: _workNotes, scope: NoteScope.Work),
                     (db: _vaultPersonalDb, target: _vaultPersonalNotes, scope: NoteScope.VaultPersonal),
                     (db: _vaultProjectsDb, target: _vaultProjectsNotes, scope: NoteScope.VaultProjects),
-                    (db: _vaultWorkDb, target: _vaultWorkNotes, scope: NoteScope.VaultWork)
+                    (db: _vaultWorkDb, target: _vaultWorkNotes, scope: NoteScope.VaultWork),
+                    (db: _vaultLockedDb, target: _vaultLockedNotes, scope: NoteScope.VaultLocked)
                 };
 
                 foreach (var item in secondary)
@@ -214,6 +220,7 @@ public partial class MainWindow : Window
         NoteScope.VaultPersonal => _vaultPersonalNotes,
         NoteScope.VaultProjects => _vaultProjectsNotes,
         NoteScope.VaultWork => _vaultWorkNotes,
+        NoteScope.VaultLocked => _vaultLockedNotes,
         _ => _notes
     };
 
@@ -225,6 +232,7 @@ public partial class MainWindow : Window
         NoteScope.VaultPersonal => _vaultPersonalView,
         NoteScope.VaultProjects => _vaultProjectsView,
         NoteScope.VaultWork => _vaultWorkView,
+        NoteScope.VaultLocked => _vaultLockedView,
         _ => _view
     };
 
@@ -236,6 +244,7 @@ public partial class MainWindow : Window
         NoteScope.VaultPersonal => _vaultPersonalDb,
         NoteScope.VaultProjects => _vaultProjectsDb,
         NoteScope.VaultWork => _vaultWorkDb,
+        NoteScope.VaultLocked => _vaultLockedDb,
         _ => _db
     };
 
@@ -247,6 +256,7 @@ public partial class MainWindow : Window
         if (_vaultPersonalNotes.Contains(n)) return NoteScope.VaultPersonal;
         if (_vaultProjectsNotes.Contains(n)) return NoteScope.VaultProjects;
         if (_vaultWorkNotes.Contains(n)) return NoteScope.VaultWork;
+        if (_vaultLockedNotes.Contains(n)) return NoteScope.VaultLocked;
         return _activeScope;
     }
 
@@ -277,7 +287,7 @@ public partial class MainWindow : Window
     {
         var url = _db.GetSetting("notes_api_url");
         var key = _db.GetSecret("notes_api_key");
-        foreach (var remoteDb in new[] { _projectsDb, _workDb, _vaultPersonalDb, _vaultProjectsDb, _vaultWorkDb })
+        foreach (var remoteDb in new[] { _projectsDb, _workDb, _vaultPersonalDb, _vaultProjectsDb, _vaultWorkDb, _vaultLockedDb })
         {
             remoteDb.ConfigureRemote(url, key);
         }
@@ -955,6 +965,7 @@ public partial class MainWindow : Window
             NoteScope.VaultPersonal => "Vault — Personal",
             NoteScope.VaultProjects => "Vault — Projects",
             NoteScope.VaultWork => "Vault — Work",
+            NoteScope.VaultLocked => "Vault — Locked Vault",
             _ => (RepoList.SelectedItem as SidebarEntry)?.Display ?? "Projects Notebook"
         };
         RefreshView();
@@ -1043,7 +1054,7 @@ public partial class MainWindow : Window
                 if (!isMatch) return false;
             }
         }
-        else if ((_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work || _activeScope == NoteScope.VaultPersonal || _activeScope == NoteScope.VaultWork) && _selTabKey != null)
+        else if ((_activeScope == NoteScope.Personal || _activeScope == NoteScope.Work || _activeScope == NoteScope.VaultPersonal || _activeScope == NoteScope.VaultWork || _activeScope == NoteScope.VaultLocked) && _selTabKey != null)
         {
             var noteTab = Database.GetTabNameForScope(_activeScope, n.RepoPath);
             if (_selTabKey == "")
@@ -1241,6 +1252,7 @@ public partial class MainWindow : Window
     private async void VaultProjectsMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultProjects, forceResetTab: true);
 
     private async void VaultWorkMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultWork, forceResetTab: true);
+    private async void VaultLockedMode_Click(object sender, RoutedEventArgs e) => await SwitchScopeAsync(NoteScope.VaultLocked, forceResetTab: true);
 
     private async void RecycleBinMode_Click(object sender, RoutedEventArgs e)
     {
@@ -1295,7 +1307,7 @@ public partial class MainWindow : Window
             _selKey = string.Equals(configuredDefault, "__all__", StringComparison.OrdinalIgnoreCase) ? null : configuredDefault;
             _selTabKey = null;
         }
-        else if (targetScope is NoteScope.Personal or NoteScope.Work or NoteScope.VaultPersonal or NoteScope.VaultWork)
+        else if (targetScope is NoteScope.Personal or NoteScope.Work or NoteScope.VaultPersonal or NoteScope.VaultWork or NoteScope.VaultLocked)
         {
             _selKey = null;
             _selTabKey = string.Equals(configuredDefault, "__all__", StringComparison.OrdinalIgnoreCase) ? null : configuredDefault;
@@ -1341,6 +1353,7 @@ public partial class MainWindow : Window
             bool isVaultPersonal = _activeScope == NoteScope.VaultPersonal;
             bool isVaultProjects = _activeScope == NoteScope.VaultProjects;
             bool isVaultWork = _activeScope == NoteScope.VaultWork;
+            bool isVaultLocked = _activeScope == NoteScope.VaultLocked;
 
             VaultPersonalButton.Background = isVaultPersonal ? (Brush)FindResource("AccentSoft") : Brushes.Transparent;
             VaultPersonalButton.Foreground = isVaultPersonal ? (Brush)FindResource("Accent") : (Brush)FindResource("TextDim");
@@ -1353,6 +1366,9 @@ public partial class MainWindow : Window
             VaultWorkButton.Background = isVaultWork ? (Brush)FindResource("AccentSoft") : Brushes.Transparent;
             VaultWorkButton.Foreground = isVaultWork ? (Brush)FindResource("Accent") : (Brush)FindResource("TextDim");
             VaultWorkButton.FontWeight = isVaultWork ? FontWeights.SemiBold : FontWeights.Normal;
+            VaultLockedButton.Background = isVaultLocked ? (Brush)FindResource("AccentSoft") : Brushes.Transparent;
+            VaultLockedButton.Foreground = isVaultLocked ? (Brush)FindResource("Accent") : (Brush)FindResource("TextDim");
+            VaultLockedButton.FontWeight = isVaultLocked ? FontWeights.SemiBold : FontWeights.Normal;
         }
         else
         {
@@ -1366,6 +1382,7 @@ public partial class MainWindow : Window
             NoteScope.VaultPersonal => "Vault — Personal",
             NoteScope.VaultProjects => "Vault — Projects",
             NoteScope.VaultWork => "Vault — Work",
+            NoteScope.VaultLocked => "Vault — Locked Vault",
             _ => (RepoList.SelectedItem as SidebarEntry)?.Display ?? "Projects Notebook"
         };
 
@@ -1621,7 +1638,7 @@ public partial class MainWindow : Window
         {
             NoteScope.Personal => "←  Personal Notebook",
             NoteScope.Work => "←  Work Notebook",
-            NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork => "←  Vault",
+            NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork or NoteScope.VaultLocked => "←  Vault",
             _ => "←  Projects Notebook"
         };
         n.PropertyChanged += OnOpenNoteChanged;
@@ -1985,7 +2002,7 @@ public partial class MainWindow : Window
             menu.Items.Add(new Separator());
         }
 
-        bool isVaultNote = currentScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+        bool isVaultNote = currentScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork or NoteScope.VaultLocked;
         if (isVaultNote)
         {
             var restoreTargetScope = currentScope switch
@@ -2059,6 +2076,9 @@ public partial class MainWindow : Window
         var vaultWorkItem = new MenuItem { Header = "🔒 Vault — Work", IsEnabled = currentScope != NoteScope.VaultWork };
         vaultWorkItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultWork);
         menu.Items.Add(vaultWorkItem);
+        var vaultLockedItem = new MenuItem { Header = "🔒 Vault — Locked Vault", IsEnabled = currentScope != NoteScope.VaultLocked };
+        vaultLockedItem.Click += async (_, _) => await MoveNoteToScopeAsync(note, NoteScope.VaultLocked);
+        menu.Items.Add(vaultLockedItem);
 
         return menu;
     }
@@ -2168,8 +2188,8 @@ public partial class MainWindow : Window
     {
         note.IsEditingInline = false;
         var fromScope = ScopeForNote(note);
-        bool isFromVault = fromScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
-        bool isToVault = targetScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork;
+        bool isFromVault = fromScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork or NoteScope.VaultLocked;
+        bool isToVault = targetScope is NoteScope.VaultPersonal or NoteScope.VaultProjects or NoteScope.VaultWork or NoteScope.VaultLocked;
 
         await FlushSavesAsync();
         if (_dirty.Count > 0)

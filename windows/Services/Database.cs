@@ -37,11 +37,13 @@ public sealed class Database
     public const string VaultPersonalRepoPath = "Vault - Personal";
     public const string VaultProjectsRepoPath = "Vault - Projects";
     public const string VaultWorkRepoPath = "Vault - Work";
+    public const string VaultLockedRepoPath = "Vault - Locked Vault";
 
     public const string WorkTabPrefix = WorkRepoPath + "::";
     public const string VaultPersonalPrefix = VaultPersonalRepoPath + "::";
     public const string VaultProjectsPrefix = VaultProjectsRepoPath + "::";
     public const string VaultWorkPrefix = VaultWorkRepoPath + "::";
+    public const string VaultLockedPrefix = VaultLockedRepoPath + "::";
 
     public static bool IsPersonalRepoPath(string? repoPath) =>
         string.IsNullOrEmpty(repoPath) ||
@@ -70,13 +72,18 @@ public sealed class Database
         string.Equals(repoPath, VaultWorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
         (repoPath?.StartsWith(VaultWorkPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
 
+    public static bool IsVaultLockedRepoPath(string? repoPath) =>
+        string.Equals(repoPath, VaultLockedRepoPath, StringComparison.OrdinalIgnoreCase) ||
+        (repoPath?.StartsWith(VaultLockedPrefix, StringComparison.OrdinalIgnoreCase) ?? false);
+
     public static bool IsSpecialScopeRepoPath(string? repoPath) =>
         string.Equals(repoPath, PersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(repoPath, ProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
         IsWorkRepoPath(repoPath) ||
         IsVaultPersonalRepoPath(repoPath) ||
         IsVaultProjectsRepoPath(repoPath) ||
-        IsVaultWorkRepoPath(repoPath);
+        IsVaultWorkRepoPath(repoPath) ||
+        IsVaultLockedRepoPath(repoPath);
 
     public static string UnwrapRepoPath(string? repoPath)
     {
@@ -95,6 +102,11 @@ public sealed class Database
             return repoPath[VaultWorkPrefix.Length..];
         if (string.Equals(repoPath, VaultWorkRepoPath, StringComparison.OrdinalIgnoreCase))
             return WorkRepoPath;
+
+        if (repoPath.StartsWith(VaultLockedPrefix, StringComparison.OrdinalIgnoreCase))
+            return repoPath[VaultLockedPrefix.Length..];
+        if (string.Equals(repoPath, VaultLockedRepoPath, StringComparison.OrdinalIgnoreCase))
+            return "";
 
         if (repoPath.StartsWith(WorkTabPrefix, StringComparison.OrdinalIgnoreCase))
             return repoPath[WorkTabPrefix.Length..];
@@ -163,6 +175,7 @@ public sealed class Database
                 ? VaultProjectsRepoPath
                 : VaultProjectsPrefix + unwrapped,
             NoteScope.VaultWork => VaultWorkRepoPath,
+            NoteScope.VaultLocked => VaultLockedRepoPath,
             _ => DefaultRepoPathFor(vaultScope)
         };
     }
@@ -187,6 +200,7 @@ public sealed class Database
         NoteScope.VaultPersonal => VaultPersonalRepoPath,
         NoteScope.VaultProjects => VaultProjectsRepoPath,
         NoteScope.VaultWork => VaultWorkRepoPath,
+        NoteScope.VaultLocked => VaultLockedRepoPath,
         _ => ""
     };
 
@@ -198,6 +212,7 @@ public sealed class Database
         NoteScope.VaultPersonal => IsVaultPersonalRepoPath(repoPath),
         NoteScope.VaultProjects => IsVaultProjectsRepoPath(repoPath),
         NoteScope.VaultWork => IsVaultWorkRepoPath(repoPath),
+        NoteScope.VaultLocked => IsVaultLockedRepoPath(repoPath),
         _ => false
     };
 
@@ -206,6 +221,7 @@ public sealed class Database
         if (IsVaultPersonalRepoPath(repoPath)) return NoteScope.VaultPersonal;
         if (IsVaultProjectsRepoPath(repoPath)) return NoteScope.VaultProjects;
         if (IsVaultWorkRepoPath(repoPath)) return NoteScope.VaultWork;
+        if (IsVaultLockedRepoPath(repoPath)) return NoteScope.VaultLocked;
         if (IsWorkRepoPath(repoPath)) return NoteScope.Work;
         if (IsProjectsRepoPath(repoPath)) return NoteScope.Projects;
         return NoteScope.Personal;
@@ -237,6 +253,10 @@ public sealed class Database
             case NoteScope.VaultWork:
                 if (!IsVaultWorkRepoPath(n.RepoPath))
                     n.SetRepoPathSilent(VaultWorkRepoPath);
+                break;
+            case NoteScope.VaultLocked:
+                if (!IsVaultLockedRepoPath(n.RepoPath))
+                    n.SetRepoPathSilent(VaultLockedRepoPath);
                 break;
         }
     }

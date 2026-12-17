@@ -12,11 +12,13 @@ const val WORK_NOTEBOOK_REPO_PATH = "Work Notebook"
 const val VAULT_PERSONAL_REPO_PATH = "Vault - Personal"
 const val VAULT_PROJECTS_REPO_PATH = "Vault - Projects"
 const val VAULT_WORK_REPO_PATH = "Vault - Work"
+const val VAULT_LOCKED_REPO_PATH = "Vault - Locked Vault"
 
 const val WORK_TAB_PREFIX = "$WORK_NOTEBOOK_REPO_PATH::"
 const val VAULT_PERSONAL_PREFIX = "$VAULT_PERSONAL_REPO_PATH::"
 const val VAULT_PROJECTS_PREFIX = "$VAULT_PROJECTS_REPO_PATH::"
 const val VAULT_WORK_PREFIX = "$VAULT_WORK_REPO_PATH::"
+const val VAULT_LOCKED_PREFIX = "$VAULT_LOCKED_REPO_PATH::"
 
 fun isPersonalRepoPath(rawPath: String): Boolean {
     val trimmed = rawPath.trim()
@@ -51,8 +53,12 @@ fun isVaultWorkRepoPath(rawPath: String): Boolean =
     rawPath.trim().equals(VAULT_WORK_REPO_PATH, ignoreCase = true) ||
         rawPath.trim().startsWith(VAULT_WORK_PREFIX, ignoreCase = true)
 
+fun isVaultLockedRepoPath(rawPath: String): Boolean =
+    rawPath.trim().equals(VAULT_LOCKED_REPO_PATH, ignoreCase = true) ||
+        rawPath.trim().startsWith(VAULT_LOCKED_PREFIX, ignoreCase = true)
+
 fun isVaultRepoPath(rawPath: String): Boolean =
-    isVaultPersonalRepoPath(rawPath) || isVaultProjectsRepoPath(rawPath) || isVaultWorkRepoPath(rawPath)
+    isVaultPersonalRepoPath(rawPath) || isVaultProjectsRepoPath(rawPath) || isVaultWorkRepoPath(rawPath) || isVaultLockedRepoPath(rawPath)
 
 fun isSpecialScopeRepoPath(rawPath: String): Boolean =
     rawPath.trim().equals(PERSONAL_NOTEBOOK_REPO_PATH, ignoreCase = true) ||
@@ -60,7 +66,8 @@ fun isSpecialScopeRepoPath(rawPath: String): Boolean =
         isWorkRepoPath(rawPath) ||
         isVaultPersonalRepoPath(rawPath) ||
         isVaultProjectsRepoPath(rawPath) ||
-        isVaultWorkRepoPath(rawPath)
+        isVaultWorkRepoPath(rawPath) ||
+        isVaultLockedRepoPath(rawPath)
 
 fun unwrapRepoPath(rawPath: String): String {
     val trimmed = rawPath.trim()
@@ -79,6 +86,11 @@ fun unwrapRepoPath(rawPath: String): String {
         return trimmed.substring(VAULT_WORK_PREFIX.length)
     }
     if (trimmed.equals(VAULT_WORK_REPO_PATH, ignoreCase = true)) return WORK_NOTEBOOK_REPO_PATH
+
+    if (trimmed.startsWith(VAULT_LOCKED_PREFIX, ignoreCase = true)) {
+        return trimmed.substring(VAULT_LOCKED_PREFIX.length)
+    }
+    if (trimmed.equals(VAULT_LOCKED_REPO_PATH, ignoreCase = true)) return ""
 
     if (trimmed.startsWith(WORK_TAB_PREFIX, ignoreCase = true)) {
         return trimmed.substring(WORK_TAB_PREFIX.length).trim()

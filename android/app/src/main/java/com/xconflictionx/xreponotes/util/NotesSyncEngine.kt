@@ -9,6 +9,7 @@ import com.xconflictionx.xreponotes.data.isProjectsRepoPath
 import com.xconflictionx.xreponotes.data.isVaultPersonalRepoPath
 import com.xconflictionx.xreponotes.data.isVaultProjectsRepoPath
 import com.xconflictionx.xreponotes.data.isVaultWorkRepoPath
+import com.xconflictionx.xreponotes.data.isVaultLockedRepoPath
 import com.xconflictionx.xreponotes.data.isWorkRepoPath
 import com.xconflictionx.xreponotes.data.projectLabel
 import com.xconflictionx.xreponotes.data.unwrapRepoPath
@@ -72,6 +73,7 @@ object NotesSyncEngine {
                     if (sub.isBlank()) "Vault · Projects" else "Vault · ${projectLabel(sub)}"
                 }
                 isVaultWorkRepoPath(repoPath) -> "Vault · Work"
+                isVaultLockedRepoPath(repoPath) -> "Vault · Locked Vault"
                 isWorkRepoPath(repoPath) -> {
                     val tab = workTabLabel(repoPath)
                     if (tab.equals("General", true)) "Work Notebook" else "Work · $tab"

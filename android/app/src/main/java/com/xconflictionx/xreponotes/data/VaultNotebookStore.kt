@@ -63,7 +63,8 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
         sections = listOf(
             NoteSection(id = SECTION_PERSONAL_ID, title = "Personal", repoPath = VAULT_PERSONAL_REPO_PATH),
             NoteSection(id = SECTION_PROJECTS_ID, title = "Projects", repoPath = VAULT_PROJECTS_REPO_PATH),
-            NoteSection(id = SECTION_WORK_ID, title = "Work", repoPath = VAULT_WORK_REPO_PATH)
+            NoteSection(id = SECTION_WORK_ID, title = "Work", repoPath = VAULT_WORK_REPO_PATH),
+            NoteSection(id = SECTION_LOCKED_ID, title = "Locked Vault", repoPath = VAULT_LOCKED_REPO_PATH)
         )
     )
 
@@ -80,6 +81,11 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
             .ifEmpty { listOf(NotePage()) }
         val workPages = sections
             .filter { isVaultWorkRepoPath(it.repoPath) || it.id == SECTION_WORK_ID }
+            .flatMap { it.pages }
+            .distinctBy { it.id }
+            .ifEmpty { listOf(NotePage()) }
+        val lockedPages = sections
+            .filter { isVaultLockedRepoPath(it.repoPath) || it.id == SECTION_LOCKED_ID }
             .flatMap { it.pages }
             .distinctBy { it.id }
             .ifEmpty { listOf(NotePage()) }
@@ -103,6 +109,12 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
                     title = "Work",
                     repoPath = VAULT_WORK_REPO_PATH,
                     pages = workPages
+                ),
+                NoteSection(
+                    id = SECTION_LOCKED_ID,
+                    title = "Locked Vault",
+                    repoPath = VAULT_LOCKED_REPO_PATH,
+                    pages = lockedPages
                 )
             )
         )
@@ -148,18 +160,22 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
         val id = optString("id").ifBlank { UUID.randomUUID().toString() }
         val repoPath = optString("repoPath", VAULT_PERSONAL_REPO_PATH)
         val isWork = isVaultWorkRepoPath(repoPath) || id == SECTION_WORK_ID
+        val isLocked = isVaultLockedRepoPath(repoPath) || id == SECTION_LOCKED_ID
         val isProjects = isVaultProjectsRepoPath(repoPath) || id == SECTION_PROJECTS_ID
         val targetId = when {
+            isLocked -> SECTION_LOCKED_ID
             isWork -> SECTION_WORK_ID
             isProjects -> SECTION_PROJECTS_ID
             else -> SECTION_PERSONAL_ID
         }
         val targetTitle = when {
+            isLocked -> "Locked Vault"
             isWork -> "Work"
             isProjects -> "Projects"
             else -> "Personal"
         }
         val targetRepo = when {
+            isLocked -> VAULT_LOCKED_REPO_PATH
             isWork -> VAULT_WORK_REPO_PATH
             isProjects -> VAULT_PROJECTS_REPO_PATH
             else -> VAULT_PERSONAL_REPO_PATH
@@ -190,5 +206,6 @@ class VaultNotebookStore(context: Context) : SQLiteOpenHelper(
         const val SECTION_PERSONAL_ID = "vault-personal"
         const val SECTION_PROJECTS_ID = "vault-projects"
         const val SECTION_WORK_ID = "vault-work"
+        const val SECTION_LOCKED_ID = "vault-locked"
     }
 }
