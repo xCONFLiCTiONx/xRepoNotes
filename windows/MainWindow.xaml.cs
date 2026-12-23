@@ -67,7 +67,8 @@ public partial class MainWindow : Window
     private readonly HashSet<NoteVM> _dirty = [];
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
-    private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+    private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private DateTime _lastAutoSyncUtc = DateTime.MinValue;
     private readonly DispatcherTimer _cardDragScrollTimer = new() { Interval = TimeSpan.FromMilliseconds(35) };
 
     private FlowDocumentScrollViewer? _dragCardViewer;
@@ -143,6 +144,11 @@ public partial class MainWindow : Window
         _saveTimer.Tick += async (_, _) => await FlushSavesAsync();
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); UpdatePreview(); };
         _syncTimer.Tick += async (_, _) => await RefreshFromServerAsync();
+        Activated += async (_, _) =>
+        {
+            if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds >= 2)
+                await RefreshFromServerAsync();
+        };
         _cardDragScrollTimer.Tick += CardDragScrollTimer_Tick;
         Loaded += async (_, _) =>
         {
@@ -300,15 +306,16 @@ public partial class MainWindow : Window
         var activeDb = DatabaseForScope(activeScope);
         var activeNotes = NotesForScope(activeScope);
 
-        if (!activeDb.IsRemoteConfigured || _syncing || _flushing || _dirty.Count > 0 || _open != null || Keyboard.FocusedElement is TextBox || _isSelectingCardText)
+        if (!activeDb.IsRemoteConfigured || _syncing || _flushing || _isSelectingCardText)
             return;
 
         _syncing = true;
+        _lastAutoSyncUtc = DateTime.UtcNow;
         try
         {
             await NoteImageStore.UploadPendingImagesAsync();
             var sync = await activeDb.SyncDeltaAsync(forceFullSync);
-            if (_dirty.Count > 0 || _open != null || Keyboard.FocusedElement is TextBox || _isSelectingCardText || _activeScope != activeScope)
+            if (_isSelectingCardText || _activeScope != activeScope)
                 return;
 
             if (!string.IsNullOrWhiteSpace(activeDb.LastRemoteError))
@@ -365,20 +372,28 @@ public partial class MainWindow : Window
         }
 
         var existingById = target.Where(n => n.Id > 0).ToDictionary(n => n.Id);
+        bool openNoteUpdated = false;
         foreach (var serverNote in refreshed)
         {
             if (existingById.TryGetValue(serverNote.Id, out var existing))
             {
+                if (_dirty.Contains(existing) || existing.IsEditingInline)
+                    continue;
+
+                bool contentChanged =
+                    !string.Equals(existing.Title, serverNote.Title, StringComparison.Ordinal) ||
+                    !string.Equals(existing.Body, serverNote.Body, StringComparison.Ordinal) ||
+                    !string.Equals(existing.RepoPath, serverNote.RepoPath, StringComparison.Ordinal) ||
+                    existing.UpdatedUtc != serverNote.UpdatedUtc;
+
                 if (existing.RepoPath != serverNote.RepoPath || existing.CreatedUtc != serverNote.CreatedUtc)
                     structureChanged = true;
 
-                if (!anyChanged &&
-                    (!string.Equals(existing.Title, serverNote.Title, StringComparison.Ordinal) ||
-                     !string.Equals(existing.Body, serverNote.Body, StringComparison.Ordinal) ||
-                     !string.Equals(existing.RepoPath, serverNote.RepoPath, StringComparison.Ordinal) ||
-                     existing.UpdatedUtc != serverNote.UpdatedUtc))
+                if (contentChanged)
                 {
                     anyChanged = true;
+                    if (ReferenceEquals(existing, _open))
+                        openNoteUpdated = true;
                 }
 
                 existing.ApplyServerState(
@@ -396,6 +411,9 @@ public partial class MainWindow : Window
                 anyChanged = true;
             }
         }
+
+        if (openNoteUpdated)
+            UpdatePreview();
 
         if (structureChanged)
         {

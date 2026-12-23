@@ -16,7 +16,7 @@ public static class NoteImageStore
     private static readonly Regex InternalImageRegex = new(@"!\[[^\]]*\]\(xreponotes-image://([a-zA-Z0-9_-]+)\)", RegexOptions.Compiled);
     private const int MaxDimension = 2048;
     private const int MaxServerBytes = 15 * 1024 * 1024;
-    private const int ThumbnailDecodeWidth = 260;
+    private const int ThumbnailDecodeWidth = 520;
     private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"];
     private static readonly object ConfigLock = new();
     private static readonly ConcurrentDictionary<string, BitmapSource> ThumbnailCache = new(StringComparer.Ordinal);

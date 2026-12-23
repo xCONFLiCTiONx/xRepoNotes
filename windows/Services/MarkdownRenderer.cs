@@ -440,8 +440,8 @@ public static class MarkdownRenderer
 
     private static BlockUIContainer CreateImageBlock(string imageId, string alt, bool compactImages, Action<string>? onImageClick = null)
     {
-        double maxWidth = compactImages ? 240 : 640;
-        double maxHeight = compactImages ? 110 : 480;
+        double maxWidth = compactImages ? double.PositiveInfinity : 640;
+        double maxHeight = compactImages ? 175 : 480;
 
         var border = new Border
         {
@@ -449,9 +449,10 @@ public static class MarkdownRenderer
             BorderBrush = BorderColor,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
-            Padding = compactImages ? new Thickness(2) : new Thickness(4),
-            Margin = compactImages ? new Thickness(0, 4, 0, 6) : new Thickness(0, 6, 0, 10),
-            HorizontalAlignment = HorizontalAlignment.Left
+            ClipToBounds = true,
+            Padding = compactImages ? new Thickness(0) : new Thickness(4),
+            Margin = compactImages ? new Thickness(0, 2, 0, 6) : new Thickness(0, 6, 0, 10),
+            HorizontalAlignment = compactImages ? HorizontalAlignment.Stretch : HorizontalAlignment.Left
         };
 
         UIElement CreateImageElement(BitmapSource source)
@@ -459,9 +460,10 @@ public static class MarkdownRenderer
             var img = new Image
             {
                 Source = source,
-                Stretch = Stretch.Uniform,
+                Stretch = compactImages ? Stretch.UniformToFill : Stretch.Uniform,
                 MaxWidth = maxWidth,
                 MaxHeight = maxHeight,
+                HorizontalAlignment = compactImages ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
                 Cursor = Cursors.Hand,
                 ToolTip = string.IsNullOrWhiteSpace(alt) ? "Click to zoom • Right-click to save" : $"{alt} (Click to zoom)"
             };
