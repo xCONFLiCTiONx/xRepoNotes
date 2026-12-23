@@ -162,10 +162,23 @@ public sealed class NoteVM : INotifyPropertyChanged
             {
                 _body = value;
                 Raise();
+                Raise(nameof(EditableBody));
                 Raise(nameof(HasBody));
                 CanUndo = false;
                 UserEdit();
             }
+        }
+    }
+
+    public string EditableBody
+    {
+        get => Services.NoteImageStore.StripInternalImageMarkdown(_body);
+        set
+        {
+            var imageIds = Services.NoteImageStore.ExtractImageIds(_body);
+            var combined = Services.NoteImageStore.CombineBodyAndImages(value, imageIds);
+            if (_body != combined)
+                Body = combined;
         }
     }
 

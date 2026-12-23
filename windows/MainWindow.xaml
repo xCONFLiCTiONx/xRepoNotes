@@ -73,7 +73,7 @@
                             <TextBox x:Name="InlineBodyBox" Style="{StaticResource BareTextBox}" Padding="4,0,0,0"
                                      AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12"
                                      VerticalScrollBarVisibility="Auto"
-                                     Text="{Binding Body, UpdateSourceTrigger=PropertyChanged}"
+                                     Text="{Binding EditableBody, UpdateSourceTrigger=PropertyChanged}"
                                      IsVisibleChanged="InlineBodyBox_IsVisibleChanged"
                                      PreviewKeyDown="InlineBodyBox_PreviewKeyDown">
                                 <TextBox.CommandBindings>
@@ -415,16 +415,33 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="EditorBox" Style="{StaticResource BareTextBox}" Padding="18,14" AcceptsReturn="True" AcceptsTab="True"
-                                 TextWrapping="Wrap" FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto"
-                                 Text="{Binding Body, UpdateSourceTrigger=PropertyChanged}"
-                                 TextChanged="EditorBox_TextChanged">
-                            <TextBox.CommandBindings>
-                                <CommandBinding Command="ApplicationCommands.Paste"
-                                                CanExecute="NoteTextBox_CanPaste"
-                                                Executed="NoteTextBox_Paste"/>
-                            </TextBox.CommandBindings>
-                        </TextBox>
+                        <Grid Grid.Column="0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBox x:Name="EditorBox" Grid.Row="0" Style="{StaticResource BareTextBox}" Padding="18,14" AcceptsReturn="True" AcceptsTab="True"
+                                     TextWrapping="Wrap" FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto"
+                                     Text="{Binding EditableBody, UpdateSourceTrigger=PropertyChanged}"
+                                     TextChanged="EditorBox_TextChanged">
+                                <TextBox.CommandBindings>
+                                    <CommandBinding Command="ApplicationCommands.Paste"
+                                                    CanExecute="NoteTextBox_CanPaste"
+                                                    Executed="NoteTextBox_Paste"/>
+                                </TextBox.CommandBindings>
+                            </TextBox>
+                            <Border x:Name="EditorAttachmentsBorder" Grid.Row="1" Visibility="Collapsed"
+                                    Background="{StaticResource Bg1}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0"
+                                    Padding="12,8" MaxHeight="190">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel>
+                                        <TextBlock x:Name="EditorAttachmentsHeader" Text="Attachments" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextDim}" Margin="0,0,0,6"/>
+                                        <WrapPanel x:Name="EditorAttachmentsPanel" Orientation="Horizontal"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
                         <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource Border}"/>
                         <Border Grid.Column="2" Background="{StaticResource Bg1}">
                             <FlowDocumentScrollViewer x:Name="Preview" VerticalScrollBarVisibility="Auto" IsToolBarVisible="False"/>

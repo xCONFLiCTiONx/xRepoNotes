@@ -8,11 +8,14 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,11 +35,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +69,7 @@ import com.xconflictionx.xreponotes.ui.theme.projectAccentColor
 import com.xconflictionx.xreponotes.ui.theme.projectCardColor
 import com.xconflictionx.xreponotes.ui.theme.projectChipColor
 import com.xconflictionx.xreponotes.ui.theme.workNoteAccentColor
+import com.xconflictionx.xreponotes.util.ImageOcrHelper
 import com.xconflictionx.xreponotes.util.NoteImageStore
 import com.xconflictionx.xreponotes.util.NotebookSyncEngine
 import com.xconflictionx.xreponotes.util.NotesSyncEngine
@@ -1147,6 +1158,30 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                 Text(section.title, style = MaterialTheme.typography.titleSmall, color = noteAccent)
                                 Spacer(Modifier.height(8.dp))
                                 Divider()
+                                val onDeleteImageAttachment: (String) -> Unit = { imageId ->
+                                    val updated = NoteImageStore.removeImageReference(pageContent, imageId)
+                                    savePage(body = updated)
+                                    drawerScope.launch {
+                                        NoteImageStore.deleteImage(context, imageId, serverUrl, apiKey)
+                                    }
+                                    Toast.makeText(context, "Attachment deleted", Toast.LENGTH_SHORT).show()
+                                }
+                                val onExtractImageText: (String, String) -> Unit = { _, extractedText ->
+                                    val trimmed = extractedText.trim()
+                                    if (trimmed.isEmpty()) {
+                                        Toast.makeText(context, "No text found in image", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val currentIds = NoteImageStore.extractImageIds(pageContent)
+                                        val cleanBody = NoteImageStore.stripInternalImageMarkdown(pageContent)
+                                        val newClean = if (cleanBody.isBlank()) {
+                                            trimmed
+                                        } else {
+                                            "${cleanBody.trimEnd()}\n\n$trimmed"
+                                        }
+                                        savePage(body = NoteImageStore.combineBodyAndImages(newClean, currentIds))
+                                        Toast.makeText(context, "Text extracted and added to note", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                                 Box(
                                     Modifier
                                         .weight(1f)
@@ -1158,6 +1193,8 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                             markdown = pageContent,
                                             serverUrl = serverUrl,
                                             apiKey = apiKey,
+                                            onDeleteAttachment = onDeleteImageAttachment,
+                                            onTextExtracted = onExtractImageText,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .combinedClickable(
@@ -1171,6 +1208,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                         )
                                     } else {
                                         val editImageIds = remember(pageContent) { NoteImageStore.extractImageIds(pageContent) }
+                                        val cleanEditBody = remember(pageContent) { NoteImageStore.stripInternalImageMarkdown(pageContent) }
                                         Column(
                                             Modifier
                                                 .fillMaxSize()
@@ -1178,8 +1216,10 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                 .imePadding()
                                         ) {
                                             BasicTextField(
-                                                value = pageContent,
-                                                onValueChange = { savePage(body = it) },
+                                                value = cleanEditBody,
+                                                onValueChange = { updatedClean ->
+                                                    savePage(body = NoteImageStore.combineBodyAndImages(updatedClean, editImageIds))
+                                                },
                                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 160.dp),
                                                 textStyle = TextStyle(
                                                     color = MaterialTheme.colorScheme.onBackground,
@@ -1189,22 +1229,19 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                                 decorationBox = { inner ->
-                                                    if (pageContent.isEmpty()) Text("Start writing… Markdown supports headings, lists, checklists, tables, code and links.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    if (cleanEditBody.isEmpty()) Text("Start writing… Markdown supports headings, lists, checklists, tables, code and links.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     inner()
                                                 }
                                             )
                                             if (editImageIds.isNotEmpty()) {
-                                                Spacer(Modifier.height(12.dp))
-                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                    editImageIds.forEach { imageId ->
-                                                        NoteImageView(
-                                                            imageId = imageId,
-                                                            serverUrl = serverUrl,
-                                                            apiKey = apiKey,
-                                                            modifier = Modifier.fillMaxWidth()
-                                                        )
-                                                    }
-                                                }
+                                                Spacer(Modifier.height(14.dp))
+                                                NoteAttachmentsSection(
+                                                    imageIds = editImageIds,
+                                                    serverUrl = serverUrl,
+                                                    apiKey = apiKey,
+                                                    onDeleteAttachment = onDeleteImageAttachment,
+                                                    onTextExtracted = onExtractImageText
+                                                )
                                             }
                                         }
                                     }
@@ -2407,16 +2444,72 @@ private fun NoteCardThumbnail(
 }
 
 @Composable
+private fun NoteAttachmentsSection(
+    imageIds: List<String>,
+    serverUrl: String,
+    apiKey: String,
+    onDeleteAttachment: ((String) -> Unit)? = null,
+    onTextExtracted: ((String, String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (imageIds.isEmpty()) return
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.AttachFile,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Attachments (${imageIds.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "• Tap image to zoom",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        imageIds.forEachIndexed { index, imageId ->
+            NoteImageView(
+                imageId = imageId,
+                attachmentLabel = "Image ${index + 1}",
+                serverUrl = serverUrl,
+                apiKey = apiKey,
+                onDelete = onDeleteAttachment?.let { cb -> { cb(imageId) } },
+                onTextExtracted = onTextExtracted?.let { cb -> { text -> cb(imageId, text) } },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
 private fun NoteImageView(
     imageId: String,
     serverUrl: String,
     apiKey: String,
+    attachmentLabel: String = "Image",
+    onDelete: (() -> Unit)? = null,
+    onTextExtracted: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var bitmap by remember(imageId, serverUrl, apiKey) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var isLoading by remember(imageId, serverUrl, apiKey) { mutableStateOf(true) }
     var showFullDialog by remember { mutableStateOf(false) }
+    var isExtractingOcr by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageId, serverUrl, apiKey) {
         isLoading = true
@@ -2425,79 +2518,349 @@ private fun NoteImageView(
         isLoading = false
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(enabled = bitmap != null) { showFullDialog = true }
-    ) {
-        val currentBitmap = bitmap
-        if (currentBitmap != null) {
-            Image(
-                bitmap = currentBitmap.asImageBitmap(),
-                contentDescription = "Note Image",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else if (isLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+    fun runOcr(closeDialogOnDone: Boolean = false) {
+        val currentBitmap = bitmap ?: return
+        if (isExtractingOcr || onTextExtracted == null) return
+        scope.launch {
+            isExtractingOcr = true
+            try {
+                val extracted = ImageOcrHelper.extractText(currentBitmap)
+                onTextExtracted(extracted)
+                if (closeDialogOnDone && extracted.isNotBlank()) {
+                    showFullDialog = false
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "OCR failed: ${e.message ?: "Unknown error"}", Toast.LENGTH_SHORT).show()
+            } finally {
+                isExtractingOcr = false
             }
-        } else {
+        }
+    }
+
+    fun downloadImage() {
+        scope.launch {
+            val res = NoteImageStore.downloadOriginalImage(context, imageId, serverUrl, apiKey)
+            res.onSuccess { fileName ->
+                Toast.makeText(context, "Saved to Downloads/$fileName", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "Download failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(100.dp),
-                contentAlignment = Alignment.Center
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(enabled = bitmap != null) { showFullDialog = true }
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val currentBitmap = bitmap
+                if (currentBitmap != null) {
+                    Image(
+                        bitmap = currentBitmap.asImageBitmap(),
+                        contentDescription = attachmentLabel,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.58f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ZoomIn,
+                                contentDescription = "Zoom",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Zoom",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.BrokenImage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Image unavailable",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
-                        imageVector = Icons.Default.BrokenImage,
+                        imageVector = Icons.Default.Image,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Image unavailable",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "$attachmentLabel (${imageId.take(6)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (onTextExtracted != null) {
+                        TextButton(
+                            onClick = { runOcr(closeDialogOnDone = false) },
+                            enabled = bitmap != null && !isExtractingOcr,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            if (isExtractingOcr) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.TextSnippet, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isExtractingOcr) "OCR…" else "To Text", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    IconButton(
+                        onClick = { downloadImage() },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download image",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = { onDelete() },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete attachment",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
     if (showFullDialog && bitmap != null) {
-        Dialog(onDismissRequest = { showFullDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
+        Dialog(
+            onDismissRequest = { showFullDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            var scale by remember(imageId) { mutableFloatStateOf(1f) }
+            var offset by remember(imageId) { mutableStateOf(Offset.Zero) }
+            var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
+                    .fillMaxSize()
+                    .background(Color(0xF50E0E12))
+                    .onSizeChanged { containerSize = it }
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
-                        IconButton(onClick = { showFullDialog = false }) {
-                            Icon(Icons.Default.Close, contentDescription = "Close")
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(imageId) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.1f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
                         }
-                    }
+                        .pointerInput(imageId) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val newScale = (scale * zoom).coerceIn(1f, 6f)
+                                if (newScale <= 1.01f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    val maxX = (containerSize.width * (newScale - 1f)) / 2f
+                                    val maxY = (containerSize.height * (newScale - 1f)) / 2f
+                                    val newOffset = offset + pan
+                                    scale = newScale
+                                    offset = Offset(
+                                        x = newOffset.x.coerceIn(-maxX, maxX),
+                                        y = newOffset.y.coerceIn(-maxY, maxY)
+                                    )
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     Image(
                         bitmap = bitmap!!.asImageBitmap(),
                         contentDescription = "Full Image",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 450.dp)
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y
+                            )
                     )
+                }
+
+                // Top overlay bar: zoom indicator + reset + close
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${"%.1f".format(scale)}x",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (scale > 1.05f) {
+                            TextButton(
+                                onClick = {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFF38020))
+                            ) {
+                                Text("Reset")
+                            }
+                        } else {
+                            Text(
+                                text = "Pinch or double-tap to zoom",
+                                color = Color.White.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                    IconButton(onClick = { showFullDialog = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                }
+
+                // Bottom overlay bar: OCR, Download, Delete
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    if (onTextExtracted != null) {
+                        TextButton(
+                            onClick = { runOcr(closeDialogOnDone = true) },
+                            enabled = !isExtractingOcr,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFF38020))
+                        ) {
+                            if (isExtractingOcr) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFFF38020)
+                                )
+                            } else {
+                                Icon(Icons.Default.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isExtractingOcr) "Extracting…" else "Image to Text")
+                        }
+                    }
+                    TextButton(
+                        onClick = { downloadImage() },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download")
+                    }
+                    if (onDelete != null) {
+                        TextButton(
+                            onClick = {
+                                showFullDialog = false
+                                onDelete()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFEF4444))
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete")
+                        }
+                    }
                 }
             }
         }
@@ -2509,49 +2872,57 @@ private fun MarkdownPreview(
     markdown: String,
     serverUrl: String,
     apiKey: String,
+    onDeleteAttachment: ((String) -> Unit)? = null,
+    onTextExtracted: ((String, String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val imageLineRegex = remember { Regex("^!\\[[^\\]]*]\\(xreponotes-image://([a-zA-Z0-9_-]+)\\)$") }
+    val imageIds = remember(markdown) { NoteImageStore.extractImageIds(markdown) }
+    val cleanMarkdown = remember(markdown) { NoteImageStore.stripInternalImageMarkdown(markdown) }
     var inCodeBlock = false
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        markdown.lines().forEach { line ->
-            val imageMatch = if (!inCodeBlock) imageLineRegex.matchEntire(line.trim()) else null
-            when {
-                line.trim().startsWith("```") -> inCodeBlock = !inCodeBlock
-                inCodeBlock -> Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(line, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                imageMatch != null -> NoteImageView(
-                    imageId = imageMatch.groupValues[1],
-                    serverUrl = serverUrl,
-                    apiKey = apiKey,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                line.startsWith("# ") -> Text(line.removePrefix("# "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                line.startsWith("## ") -> Text(line.removePrefix("## "), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                line.startsWith("### ") -> Text(line.removePrefix("### "), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                line.startsWith("- [ ] ") || line.startsWith("- [x] ") || line.startsWith("- [X] ") -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = !line.startsWith("- [ ] "), onCheckedChange = null)
-                    Text(inlineMarkdown(line.drop(6)))
-                }
-                line.startsWith("- ") || line.startsWith("* ") -> Row(verticalAlignment = Alignment.Top) {
-                    Text("•", modifier = Modifier.padding(end = 8.dp))
-                    Text(inlineMarkdown(line.drop(2)))
-                }
-                line.matches(Regex("^\\d+\\.\\s.*")) -> Text(inlineMarkdown(line))
-                line.startsWith("|") && line.indexOf("|", startIndex = 1) >= 0 && !line.contains("---") -> {
-                    val cells = line.trim().trim('|').split("|").map { it.trim() }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        cells.forEach { cell ->
-                            Surface(Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(4.dp)) {
-                                Text(cell, Modifier.padding(7.dp), style = MaterialTheme.typography.bodySmall)
+        if (cleanMarkdown.isNotBlank()) {
+            cleanMarkdown.lines().forEach { line ->
+                when {
+                    line.trim().startsWith("```") -> inCodeBlock = !inCodeBlock
+                    inCodeBlock -> Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(line, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    line.startsWith("# ") -> Text(line.removePrefix("# "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    line.startsWith("## ") -> Text(line.removePrefix("## "), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    line.startsWith("### ") -> Text(line.removePrefix("### "), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    line.startsWith("- [ ] ") || line.startsWith("- [x] ") || line.startsWith("- [X] ") -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = !line.startsWith("- [ ] "), onCheckedChange = null)
+                        Text(inlineMarkdown(line.drop(6)))
+                    }
+                    line.startsWith("- ") || line.startsWith("* ") -> Row(verticalAlignment = Alignment.Top) {
+                        Text("•", modifier = Modifier.padding(end = 8.dp))
+                        Text(inlineMarkdown(line.drop(2)))
+                    }
+                    line.matches(Regex("^\\d+\\.\\s.*")) -> Text(inlineMarkdown(line))
+                    line.startsWith("|") && line.indexOf("|", startIndex = 1) >= 0 && !line.contains("---") -> {
+                        val cells = line.trim().trim('|').split("|").map { it.trim() }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            cells.forEach { cell ->
+                                Surface(Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(4.dp)) {
+                                    Text(cell, Modifier.padding(7.dp), style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
+                    line.isBlank() -> Spacer(Modifier.height(4.dp))
+                    else -> Text(inlineMarkdown(line), style = MaterialTheme.typography.bodyLarge)
                 }
-                line.isBlank() -> Spacer(Modifier.height(4.dp))
-                else -> Text(inlineMarkdown(line), style = MaterialTheme.typography.bodyLarge)
             }
+        }
+        if (imageIds.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            NoteAttachmentsSection(
+                imageIds = imageIds,
+                serverUrl = serverUrl,
+                apiKey = apiKey,
+                onDeleteAttachment = onDeleteAttachment,
+                onTextExtracted = onTextExtracted
+            )
         }
     }
 }

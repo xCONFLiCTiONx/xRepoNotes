@@ -165,6 +165,13 @@ internal sealed class NotesApiClient : IDisposable
         return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task<bool> DeleteImageAsync(string id, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Delete, $"api/images/{Uri.EscapeDataString(id)}");
+        using var response = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+        return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
+    }
+
     public void TestConnection() => TestConnectionAsync().GetAwaiter().GetResult();
 
     public async Task TestConnectionAsync(CancellationToken ct = default)

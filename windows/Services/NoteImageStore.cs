@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -12,6 +13,7 @@ namespace xRepoNotes.Services;
 /// </summary>
 public static class NoteImageStore
 {
+    private static readonly Regex InternalImageRegex = new(@"!\[[^\]]*\]\(xreponotes-image://([a-zA-Z0-9_-]+)\)", RegexOptions.Compiled);
     private const int MaxDimension = 2048;
     private const int MaxServerBytes = 15 * 1024 * 1024;
     private const int ThumbnailDecodeWidth = 260;
@@ -426,6 +428,70 @@ public static class NoteImageStore
 
         if (allUploaded)
             _hasPendingImages = false;
+    }
+
+    public static List<string> ExtractImageIds(string? markdown)
+    {
+        if (string.IsNullOrEmpty(markdown)) return [];
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match m in InternalImageRegex.Matches(markdown))
+        {
+            var id = m.Groups[1].Value;
+            if (!string.IsNullOrWhiteSpace(id) && seen.Add(id))
+                list.Add(id);
+        }
+        return list;
+    }
+
+    public static string StripInternalImageMarkdown(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var lines = text.Replace("\r\n", "\n").Split('\n')
+            .Where(l => !InternalImageRegex.IsMatch(l.Trim()) || !string.IsNullOrWhiteSpace(InternalImageRegex.Replace(l.Trim(), "")));
+        var joined = string.Join("\n", lines);
+        return InternalImageRegex.Replace(joined, "").TrimEnd('\n', '\r');
+    }
+
+    public static string CombineBodyAndImages(string? cleanBody, IReadOnlyList<string> imageIds)
+    {
+        var body = cleanBody ?? "";
+        if (imageIds.Count == 0) return body;
+        var trimmed = body.TrimEnd('\n', '\r');
+        var block = string.Join("\n", imageIds.Distinct(StringComparer.Ordinal).Select(id => $"![image](xreponotes-image://{id})"));
+        return string.IsNullOrEmpty(trimmed) ? $"{block}\n" : $"{trimmed}\n\n{block}\n";
+    }
+
+    public static string RemoveImageReference(string? markdown, string imageId)
+    {
+        var remaining = ExtractImageIds(markdown).Where(id => !string.Equals(id, imageId, StringComparison.Ordinal)).ToList();
+        var clean = StripInternalImageMarkdown(markdown);
+        return CombineBodyAndImages(clean, remaining);
+    }
+
+    public static async Task<bool> DeleteImageAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        ThumbnailCache.TryRemove(id, out _);
+        try { if (File.Exists(ImagePath(id))) File.Delete(ImagePath(id)); } catch { }
+        try { if (File.Exists(PendingPath(id))) File.Delete(PendingPath(id)); } catch { }
+
+        var (url, key) = GetConfig();
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
+            return true;
+
+        return await Task.Run(async () =>
+        {
+            try
+            {
+                using var client = new NotesApiClient(url, key);
+                return await client.DeleteImageAsync(id).ConfigureAwait(false);
+            }
+            catch
+            {
+                return false;
+            }
+        }).ConfigureAwait(false);
     }
 
     private static bool IsSupportedImageFile(string path)

@@ -462,9 +462,21 @@ public static class MarkdownRenderer
                 Stretch = Stretch.Uniform,
                 MaxWidth = maxWidth,
                 MaxHeight = maxHeight,
-                ToolTip = string.IsNullOrWhiteSpace(alt) ? "Right-click to save original image" : alt
+                Cursor = Cursors.Hand,
+                ToolTip = string.IsNullOrWhiteSpace(alt) ? "Click to zoom • Right-click to save" : $"{alt} (Click to zoom)"
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+
+            img.MouseLeftButtonUp += async (_, e) =>
+            {
+                if (compactImages) return;
+                e.Handled = true;
+                var full = await NoteImageStore.LoadImageAsync(imageId) ?? source;
+                var owner = Application.Current?.MainWindow;
+                var win = new ImageLightboxWindow(imageId, full);
+                if (owner != null) win.Owner = owner;
+                win.ShowDialog();
+            };
 
             var menu = new ContextMenu();
             var saveItem = new MenuItem { Header = "Save original image…" };

@@ -1725,14 +1725,28 @@ public partial class MainWindow : Window
         var imageId = NoteImageStore.SaveClipboardImage();
         if (string.IsNullOrEmpty(imageId)) return false;
 
-        int selStart = tb.SelectionStart;
-        int selLength = tb.SelectionLength;
-        string text = tb.Text ?? "";
-        string prefix = selStart > 0 && text[selStart - 1] != '\n' ? "\n" : "";
-        string markdown = $"{prefix}![image](xreponotes-image://{imageId})\n";
+        if (tb.DataContext is NoteVM note)
+        {
+            var ids = NoteImageStore.ExtractImageIds(note.Body);
+            ids.Add(imageId);
+            note.Body = NoteImageStore.CombineBodyAndImages(note.EditableBody, ids);
+            if (_open == note)
+            {
+                UpdatePreview();
+                RefreshEditorAttachments();
+            }
+        }
+        else
+        {
+            int selStart = tb.SelectionStart;
+            int selLength = tb.SelectionLength;
+            string text = tb.Text ?? "";
+            string prefix = selStart > 0 && text[selStart - 1] != '\n' ? "\n" : "";
+            string markdown = $"{prefix}![image](xreponotes-image://{imageId})\n";
 
-        tb.Text = string.Concat(text.AsSpan(0, selStart), markdown, text.AsSpan(selStart + selLength));
-        tb.CaretIndex = selStart + markdown.Length;
+            tb.Text = string.Concat(text.AsSpan(0, selStart), markdown, text.AsSpan(selStart + selLength));
+            tb.CaretIndex = selStart + markdown.Length;
+        }
 
         _ = NoteImageStore.UploadImageAsync(imageId);
         return true;
@@ -1740,8 +1754,192 @@ public partial class MainWindow : Window
 
     private void UpdatePreview()
     {
-        var text = _open != null ? EditorBox.Text : "";
+        var text = _open != null ? _open.Body : "";
         Preview.Document = MarkdownRenderer.Render(text);
+        RefreshEditorAttachments();
+    }
+
+    private void RefreshEditorAttachments()
+    {
+        EditorAttachmentsPanel.Children.Clear();
+        if (_open == null)
+        {
+            EditorAttachmentsBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var ids = NoteImageStore.ExtractImageIds(_open.Body);
+        if (ids.Count == 0)
+        {
+            EditorAttachmentsBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        EditorAttachmentsHeader.Text = $"Attachments ({ids.Count}) — click image to zoom";
+        EditorAttachmentsBorder.Visibility = Visibility.Visible;
+
+        for (int i = 0; i < ids.Count; i++)
+        {
+            var imageId = ids[i];
+            int displayIndex = i + 1;
+
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x1A, 0x1A, 0x1E)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x2C, 0x2C, 0x33)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8),
+                Margin = new Thickness(0, 0, 8, 8)
+            };
+
+            var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var thumbBorder = new Border
+            {
+                Width = 52,
+                Height = 52,
+                CornerRadius = new CornerRadius(6),
+                ClipToBounds = true,
+                Background = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x14)),
+                Cursor = Cursors.Hand,
+                ToolTip = "Click to zoom and pan"
+            };
+            var thumbImg = new Image { Stretch = Stretch.UniformToFill };
+            thumbBorder.Child = thumbImg;
+
+            var cached = NoteImageStore.TryGetCachedThumbnail(imageId);
+            if (cached != null)
+            {
+                thumbImg.Source = cached;
+            }
+            else
+            {
+                _ = Task.Run(async () =>
+                {
+                    var loaded = await NoteImageStore.LoadThumbnailAsync(imageId).ConfigureAwait(false);
+                    if (loaded != null)
+                        _ = Dispatcher.BeginInvoke(() => thumbImg.Source = loaded);
+                });
+            }
+
+            thumbBorder.MouseLeftButtonUp += async (_, _) => await OpenImageLightboxForOpenNoteAsync(imageId);
+            stack.Children.Add(thumbBorder);
+
+            var info = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock
+            {
+                Text = $"Image {displayIndex} ({(imageId.Length > 6 ? imageId[..6] : imageId)})",
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5))
+            });
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+
+            var ocrBtn = new Button
+            {
+                Content = "To Text",
+                ToolTip = "Extract text from image (OCR) and add to note",
+                FontSize = 11,
+                Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 0, 4, 0),
+                Cursor = Cursors.Hand
+            };
+            ocrBtn.Click += async (_, _) =>
+            {
+                ocrBtn.IsEnabled = false;
+                ocrBtn.Content = "OCR…";
+                try
+                {
+                    await ExtractImageTextIntoOpenNoteAsync(imageId);
+                }
+                finally
+                {
+                    ocrBtn.IsEnabled = true;
+                    ocrBtn.Content = "To Text";
+                }
+            };
+            actions.Children.Add(ocrBtn);
+
+            var delBtn = new Button
+            {
+                Content = "Delete",
+                ToolTip = "Delete attachment and image",
+                FontSize = 11,
+                Padding = new Thickness(8, 2, 8, 2),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44)),
+                Cursor = Cursors.Hand
+            };
+            delBtn.Click += (_, _) => DeleteAttachmentFromOpenNote(imageId);
+            actions.Children.Add(delBtn);
+
+            info.Children.Add(actions);
+            stack.Children.Add(info);
+            card.Child = stack;
+            EditorAttachmentsPanel.Children.Add(card);
+        }
+    }
+
+    private async Task OpenImageLightboxForOpenNoteAsync(string imageId)
+    {
+        var bmp = await NoteImageStore.LoadImageAsync(imageId) ?? NoteImageStore.TryGetCachedThumbnail(imageId);
+        if (bmp == null)
+        {
+            DarkDialog.Show(this, "Image unavailable", "Could not load image.");
+            return;
+        }
+        var win = new ImageLightboxWindow(
+            imageId,
+            bmp,
+            onTextExtracted: text => AppendExtractedTextToOpenNote(text),
+            onDelete: id => DeleteAttachmentFromOpenNote(id))
+        {
+            Owner = this
+        };
+        win.ShowDialog();
+    }
+
+    private async Task ExtractImageTextIntoOpenNoteAsync(string imageId)
+    {
+        var original = await NoteImageStore.GetOriginalImageAsync(imageId);
+        if (original == null)
+        {
+            DarkDialog.Show(this, "OCR unavailable", "Could not load image data for OCR.");
+            return;
+        }
+        try
+        {
+            var text = await ImageOcrService.ExtractTextAsync(original.Value.Bytes);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                DarkDialog.Show(this, "No text found", "No readable text was detected in this image.");
+                return;
+            }
+            AppendExtractedTextToOpenNote(text);
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "OCR failed", ex.Message);
+        }
+    }
+
+    private void AppendExtractedTextToOpenNote(string extractedText)
+    {
+        if (_open == null || string.IsNullOrWhiteSpace(extractedText)) return;
+        var clean = _open.EditableBody;
+        _open.EditableBody = string.IsNullOrWhiteSpace(clean)
+            ? extractedText.Trim()
+            : $"{clean.TrimEnd()}\n\n{extractedText.Trim()}";
+        UpdatePreview();
+    }
+
+    private void DeleteAttachmentFromOpenNote(string imageId)
+    {
+        if (_open == null) return;
+        _open.Body = NoteImageStore.RemoveImageReference(_open.Body, imageId);
+        UpdatePreview();
+        _ = NoteImageStore.DeleteImageAsync(imageId);
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
