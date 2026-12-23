@@ -1087,6 +1087,17 @@ app.MapGet("/api/images/{id}", async (string id, CancellationToken ct) =>
     return Results.Bytes(data, mimeType);
 });
 
+app.MapDelete("/api/images/{id}", async (string id, CancellationToken ct) =>
+{
+    await using var db = new SqliteConnection(connectionString);
+    await db.OpenAsync(ct);
+    await using var cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM images WHERE id=$id";
+    cmd.Parameters.AddWithValue("$id", id);
+    await cmd.ExecuteNonQueryAsync(ct);
+    return Results.Ok(new { deleted = true, id });
+});
+
 app.Run();
 
 static async Task<int> GetRecycleBinRetentionDaysAsync(SqliteConnection db, CancellationToken ct)

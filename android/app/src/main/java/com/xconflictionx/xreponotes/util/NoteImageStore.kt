@@ -300,8 +300,57 @@ object NoteImageStore {
     fun extractImageIds(markdown: String): List<String> =
         internalImageRegex.findAll(markdown).map { it.groupValues[1] }.distinct().toList()
 
-    fun stripInternalImageMarkdown(text: String): String =
-        internalImageRegex.replace(text, "")
+    fun stripInternalImageMarkdown(text: String): String {
+        val cleaned = text.lines()
+            .filterNot { line -> internalImageRegex.matches(line.trim()) }
+            .joinToString("\n")
+        return internalImageRegex.replace(cleaned, "").trimEnd('\n', '\r')
+    }
+
+    fun combineBodyAndImages(cleanBody: String, imageIds: List<String>): String {
+        val trimmedBody = cleanBody.trimEnd('\n', '\r')
+        if (imageIds.isEmpty()) return cleanBody
+        val imageBlock = imageIds.distinct().joinToString("\n") { "![image](xreponotes-image://$it)" }
+        return if (trimmedBody.isEmpty()) {
+            "$imageBlock\n"
+        } else {
+            "$trimmedBody\n\n$imageBlock\n"
+        }
+    }
+
+    fun removeImageReference(markdown: String, imageId: String): String {
+        val remainingIds = extractImageIds(markdown).filterNot { it == imageId }
+        val cleanBody = stripInternalImageMarkdown(markdown)
+        return combineBodyAndImages(cleanBody, remainingIds)
+    }
+
+    suspend fun deleteImage(
+        context: Context,
+        imageId: String,
+        serverUrlInput: String,
+        apiKeyInput: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        thumbnailCache.remove(imageId)
+        try { imageFile(context, imageId).delete() } catch (_: Exception) { }
+        try { pendingFile(context, imageId).delete() } catch (_: Exception) { }
+
+        val serverUrl = serverUrlInput.trim().trimEnd('/')
+        val apiKey = apiKeyInput.trim()
+        if (serverUrl.isBlank() || apiKey.isBlank()) return@withContext true
+
+        val connection = (URL("$serverUrl/api/images/$imageId").openConnection() as HttpURLConnection)
+        try {
+            connection.requestMethod = "DELETE"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("X-RepoNotes-Key", apiKey)
+            connection.responseCode in 200..299 || connection.responseCode == 404
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     fun replaceImageMarkdownWithPlaceholder(text: String): String =
         imageMarkdownRegex.replace(text) { match ->
