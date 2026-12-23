@@ -1960,7 +1960,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task OpenImageLightboxForOpenNoteAsync(string imageId)
+    private Task OpenImageLightboxForOpenNoteAsync(string imageId)
+        => _open != null ? OpenImageLightboxForNoteAsync(_open, imageId) : Task.CompletedTask;
+
+    public async Task OpenImageLightboxForNoteAsync(NoteVM note, string imageId)
     {
         var bmp = await NoteImageStore.LoadImageAsync(imageId) ?? NoteImageStore.TryGetCachedThumbnail(imageId);
         if (bmp == null)
@@ -1968,12 +1971,12 @@ public partial class MainWindow : Window
             DarkDialog.Show(this, "Image unavailable", "Could not load image.");
             return;
         }
-        var allIds = _open != null ? NoteImageStore.ExtractImageIds(_open.Body) : null;
+        var allIds = NoteImageStore.ExtractImageIds(note.Body);
         var win = new ImageLightboxWindow(
             imageId,
             bmp,
-            onTextExtracted: text => AppendExtractedTextToOpenNote(text),
-            onDelete: id => DeleteAttachmentFromOpenNote(id),
+            onTextExtracted: text => AppendExtractedTextToNote(note, text),
+            onDelete: id => DeleteAttachmentFromNote(note, id),
             allImageIds: allIds)
         {
             Owner = this
@@ -2007,19 +2010,32 @@ public partial class MainWindow : Window
 
     private void AppendExtractedTextToOpenNote(string extractedText)
     {
-        if (_open == null || string.IsNullOrWhiteSpace(extractedText)) return;
-        var clean = _open.EditableBody;
-        _open.EditableBody = string.IsNullOrWhiteSpace(clean)
+        if (_open != null)
+            AppendExtractedTextToNote(_open, extractedText);
+    }
+
+    private void AppendExtractedTextToNote(NoteVM note, string extractedText)
+    {
+        if (string.IsNullOrWhiteSpace(extractedText)) return;
+        var clean = note.EditableBody;
+        note.EditableBody = string.IsNullOrWhiteSpace(clean)
             ? extractedText.Trim()
             : $"{clean.TrimEnd()}\n\n{extractedText.Trim()}";
-        UpdatePreview();
+        if (ReferenceEquals(note, _open))
+            UpdatePreview();
     }
 
     private void DeleteAttachmentFromOpenNote(string imageId)
     {
-        if (_open == null) return;
-        _open.Body = NoteImageStore.RemoveImageReference(_open.Body, imageId);
-        UpdatePreview();
+        if (_open != null)
+            DeleteAttachmentFromNote(_open, imageId);
+    }
+
+    private void DeleteAttachmentFromNote(NoteVM note, string imageId)
+    {
+        note.Body = NoteImageStore.RemoveImageReference(note.Body, imageId);
+        if (ReferenceEquals(note, _open))
+            UpdatePreview();
         _ = NoteImageStore.DeleteImageAsync(imageId);
     }
 

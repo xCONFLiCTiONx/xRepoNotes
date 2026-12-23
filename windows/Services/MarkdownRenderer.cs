@@ -478,6 +478,12 @@ public static class MarkdownRenderer
                     onImageClick(imageId);
                     return;
                 }
+                if (Application.Current?.MainWindow is MainWindow mainWin &&
+                    FindDataContextNote(img) is Models.NoteVM cardNote)
+                {
+                    await mainWin.OpenImageLightboxForNoteAsync(cardNote, imageId);
+                    return;
+                }
                 var full = await NoteImageStore.LoadImageAsync(imageId) ?? source;
                 var owner = Application.Current?.MainWindow;
                 var win = new ImageLightboxWindow(imageId, full);
@@ -569,6 +575,18 @@ public static class MarkdownRenderer
         }
 
         return new BlockUIContainer(border) { Margin = new Thickness(0) };
+    }
+
+    private static Models.NoteVM? FindDataContextNote(DependencyObject start)
+    {
+        DependencyObject? cur = start;
+        while (cur != null)
+        {
+            if (cur is FrameworkElement fe && fe.DataContext is Models.NoteVM note)
+                return note;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
     }
 
     private static async Task SaveOriginalImageAsync(string imageId)

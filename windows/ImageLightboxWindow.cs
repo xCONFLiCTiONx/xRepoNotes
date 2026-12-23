@@ -136,12 +136,13 @@ public sealed class ImageLightboxWindow : Window
         barDock.Children.Add(leftControls);
 
         var rightControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        _ocrButton = MakeButton("Image to Text", "Extract text from image (OCR)", async () => await RunOcrAsync(), isAccent: true);
-        if (_onTextExtracted != null)
-        {
-            _ocrButton.Margin = new Thickness(0, 0, 8, 0);
-            rightControls.Children.Add(_ocrButton);
-        }
+        _ocrButton = MakeButton(
+            "Image to Text",
+            _onTextExtracted != null ? "Extract text from image (OCR) and add to note" : "Extract text from image (OCR) and copy to clipboard",
+            async () => await RunOcrAsync(),
+            isAccent: true);
+        _ocrButton.Margin = new Thickness(0, 0, 8, 0);
+        rightControls.Children.Add(_ocrButton);
 
         _copyButton = MakeButton("Copy", "Copy image to clipboard (Ctrl+C)", CopyCurrentImage);
         _copyButton.Margin = new Thickness(0, 0, 8, 0);
@@ -321,7 +322,6 @@ public sealed class ImageLightboxWindow : Window
 
     private async Task RunOcrAsync()
     {
-        if (_onTextExtracted == null) return;
         _ocrButton.IsEnabled = false;
         _ocrButton.Content = "Extracting…";
         try
@@ -338,8 +338,16 @@ public sealed class ImageLightboxWindow : Window
                 DarkDialog.Show(this, "No text found", "No readable text was detected in this image.");
                 return;
             }
-            _onTextExtracted(text);
-            Close();
+            if (_onTextExtracted != null)
+            {
+                _onTextExtracted(text);
+                Close();
+            }
+            else
+            {
+                Clipboard.SetText(text);
+                DarkDialog.Show(this, "Text copied to clipboard", text);
+            }
         }
         catch (Exception ex)
         {
