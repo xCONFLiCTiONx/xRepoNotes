@@ -494,7 +494,7 @@ public static class NoteImageStore
         }).ConfigureAwait(false);
     }
 
-    private static bool IsSupportedImageFile(string path)
+    public static bool IsSupportedImageFile(string path)
     {
         var ext = Path.GetExtension(path);
         return ImageExtensions.Any(e => e.Equals(ext, StringComparison.OrdinalIgnoreCase));

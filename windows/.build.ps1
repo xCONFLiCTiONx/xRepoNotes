@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Build, run, or publish script for xRepoNotes.
 
@@ -130,19 +130,22 @@ else {
         exit $LASTEXITCODE
     }
 
-    $exePath = Join-Path $ScriptDir "bin\$Configuration\net10.0-windows\xRepoNotes.exe"
+    [xml]$csprojXml = Get-Content $ProjectFile
+    $tfm = ($csprojXml.Project.PropertyGroup.TargetFramework | Where-Object { $_ } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($tfm)) { $tfm = "net10.0-windows10.0.19041.0" }
+    $binOutDir = Join-Path $ScriptDir "bin\$Configuration\$tfm"
+    $exePath = Join-Path $binOutDir "xRepoNotes.exe"
     Write-Host "`n[+] Build succeeded!" -ForegroundColor Green
     Write-Host "    Executable: $exePath" -ForegroundColor White
 
     if ($Configuration -eq "Release") {
         $deployDir = (Join-Path $env:LOCALAPPDATA "xPrograms\xRepoNotes")
-        $releaseBinDir = Join-Path $ScriptDir "bin\Release\net10.0-windows"
-        if (Test-Path (Join-Path $releaseBinDir "xRepoNotes.exe")) {
+        if (Test-Path (Join-Path $binOutDir "xRepoNotes.exe")) {
             Write-Host "`n[+] Deploying Release binaries to $deployDir..." -ForegroundColor Cyan
             Get-Process -Name "xRepoNotes" -ErrorAction SilentlyContinue | Stop-Process -Force
             Start-Sleep -Milliseconds 300
             New-Item -ItemType Directory -Path $deployDir -Force | Out-Null
-            Copy-Item -Path "$releaseBinDir\*" -Destination $deployDir -Recurse -Force
+            Copy-Item -Path "$binOutDir\*" -Destination $deployDir -Recurse -Force
             $exePath = Join-Path $deployDir "xRepoNotes.exe"
             Write-Host "    Deployed to $deployDir" -ForegroundColor Green
         }

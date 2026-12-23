@@ -52,7 +52,7 @@ public static class MarkdownRenderer
         @"|(?<autolink><(?<autourl>https?:\/\/[^\s>]+)>|(?<autourl2>https?:\/\/[^\s<>\)\]]+))",
         RegexOptions.Compiled);
 
-    public static FlowDocument Render(string markdown, Thickness? pagePadding = null, bool compactImages = false)
+    public static FlowDocument Render(string markdown, Thickness? pagePadding = null, bool compactImages = false, Action<string>? onImageClick = null)
     {
         var doc = new FlowDocument
         {
@@ -113,7 +113,7 @@ public static class MarkdownRenderer
             if ((m = ImageLine.Match(line.Trim())).Success)
             {
                 Flush();
-                doc.Blocks.Add(CreateImageBlock(m.Groups["id"].Value, m.Groups["alt"].Value, compactImages));
+                doc.Blocks.Add(CreateImageBlock(m.Groups["id"].Value, m.Groups["alt"].Value, compactImages, onImageClick));
                 continue;
             }
 
@@ -438,7 +438,7 @@ public static class MarkdownRenderer
         if (pos < text.Length) p.Inlines.Add(new Run(text[pos..]));
     }
 
-    private static BlockUIContainer CreateImageBlock(string imageId, string alt, bool compactImages)
+    private static BlockUIContainer CreateImageBlock(string imageId, string alt, bool compactImages, Action<string>? onImageClick = null)
     {
         double maxWidth = compactImages ? 240 : 640;
         double maxHeight = compactImages ? 110 : 480;
@@ -467,10 +467,15 @@ public static class MarkdownRenderer
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
 
-            img.MouseLeftButtonUp += async (_, e) =>
+            img.PreviewMouseLeftButtonDown += async (_, e) =>
             {
-                if (compactImages) return;
+                if (e.ChangedButton != MouseButton.Left) return;
                 e.Handled = true;
+                if (onImageClick != null)
+                {
+                    onImageClick(imageId);
+                    return;
+                }
                 var full = await NoteImageStore.LoadImageAsync(imageId) ?? source;
                 var owner = Application.Current?.MainWindow;
                 var win = new ImageLightboxWindow(imageId, full);
@@ -479,6 +484,13 @@ public static class MarkdownRenderer
             };
 
             var menu = new ContextMenu();
+            var copyItem = new MenuItem { Header = "Copy image" };
+            copyItem.Click += async (_, _) =>
+            {
+                var full = await NoteImageStore.LoadImageAsync(imageId) ?? source;
+                try { Clipboard.SetImage(full); } catch { }
+            };
+            menu.Items.Add(copyItem);
             var saveItem = new MenuItem { Header = "Save original image…" };
             saveItem.Click += async (_, _) => await SaveOriginalImageAsync(imageId);
             menu.Items.Add(saveItem);

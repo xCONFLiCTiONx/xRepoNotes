@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,17 +11,26 @@ namespace xRepoNotes;
 
 /// <summary>
 /// Full-featured dark image viewer with mouse-wheel zoom, click-and-drag pan,
-/// double-click zoom toggle, offline Windows OCR, Save, and Delete.
+/// double-click zoom toggle, multi-image gallery navigation, Copy, offline Windows OCR, Save, and Delete.
 /// </summary>
 public sealed class ImageLightboxWindow : Window
 {
-    private readonly string _imageId;
+    private readonly List<string> _imageIds;
+    private int _currentIndex;
+    private string _imageId => _imageIds[_currentIndex];
+    private BitmapSource _currentSource;
     private readonly Action<string>? _onTextExtracted;
     private readonly Action<string>? _onDelete;
     private readonly ScaleTransform _scaleTransform = new(1.0, 1.0);
     private readonly TranslateTransform _translateTransform = new(0, 0);
     private readonly TextBlock _zoomLabel;
+    private readonly TextBlock _metaLabel;
+    private readonly Button _prevButton;
+    private readonly Button _nextButton;
+    private readonly TextBlock _indexLabel;
+    private readonly Button _copyButton;
     private readonly Button _ocrButton;
+    private readonly Image _image;
     private readonly Border _viewport;
     private Point _dragStart;
     private bool _isDragging;
@@ -30,29 +40,36 @@ public sealed class ImageLightboxWindow : Window
         string imageId,
         BitmapSource imageSource,
         Action<string>? onTextExtracted = null,
-        Action<string>? onDelete = null)
+        Action<string>? onDelete = null,
+        IReadOnlyList<string>? allImageIds = null)
     {
-        _imageId = imageId;
+        _imageIds = (allImageIds != null && allImageIds.Count > 0)
+            ? allImageIds.ToList()
+            : [imageId];
+        _currentIndex = Math.Max(0, _imageIds.IndexOf(imageId));
+        _currentSource = imageSource;
         _onTextExtracted = onTextExtracted;
         _onDelete = onDelete;
 
-        Title = $"Image Viewer ({(imageId.Length > 8 ? imageId[..8] : imageId)})";
-        Width = 980;
-        Height = 620;
-        MinWidth = 640;
-        MinHeight = 420;
+        Width = 1020;
+        Height = 640;
+        MinWidth = 680;
+        MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x14));
         Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5));
 
         Native.Attach(this, cloakUntilRendered: false);
         SourceInitialized += (_, _) => ClampToWorkArea();
-        PreviewKeyDown += (_, e) =>
+        PreviewKeyDown += async (_, e) =>
         {
             if (e.Key == Key.Escape) { Close(); e.Handled = true; }
             else if (e.Key == Key.OemPlus || e.Key == Key.Add) { SetZoom(_zoom * 1.25); e.Handled = true; }
             else if (e.Key == Key.OemMinus || e.Key == Key.Subtract) { SetZoom(_zoom / 1.25); e.Handled = true; }
             else if (e.Key == Key.D0 || e.Key == Key.NumPad0) { ResetZoom(); e.Handled = true; }
+            else if (e.Key == Key.Left && _imageIds.Count > 1) { await NavigateAsync(-1); e.Handled = true; }
+            else if (e.Key == Key.Right && _imageIds.Count > 1) { await NavigateAsync(1); e.Handled = true; }
+            else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) { CopyCurrentImage(); e.Handled = true; }
         };
 
         var root = new Grid();
@@ -70,7 +87,7 @@ public sealed class ImageLightboxWindow : Window
         var barDock = new DockPanel();
 
         var leftControls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var zoomOutBtn = MakeButton("−", "Zoom out", () => SetZoom(_zoom / 1.25));
+        var zoomOutBtn = MakeButton("−", "Zoom out (-)", () => SetZoom(_zoom / 1.25));
         _zoomLabel = new TextBlock
         {
             Text = "100%",
@@ -79,13 +96,42 @@ public sealed class ImageLightboxWindow : Window
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5))
         };
-        var zoomInBtn = MakeButton("+", "Zoom in", () => SetZoom(_zoom * 1.25));
+        var zoomInBtn = MakeButton("+", "Zoom in (+)", () => SetZoom(_zoom * 1.25));
         var resetBtn = MakeButton("Reset", "Reset zoom (0)", ResetZoom);
         resetBtn.Margin = new Thickness(8, 0, 0, 0);
+
         leftControls.Children.Add(zoomOutBtn);
         leftControls.Children.Add(_zoomLabel);
         leftControls.Children.Add(zoomInBtn);
         leftControls.Children.Add(resetBtn);
+
+        _prevButton = MakeButton("‹", "Previous image (Left Arrow)", async () => await NavigateAsync(-1));
+        _prevButton.Margin = new Thickness(14, 0, 0, 0);
+        _indexLabel = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 8, 0),
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xA1, 0xA1, 0xAA))
+        };
+        _nextButton = MakeButton("›", "Next image (Right Arrow)", async () => await NavigateAsync(1));
+
+        if (_imageIds.Count > 1)
+        {
+            leftControls.Children.Add(_prevButton);
+            leftControls.Children.Add(_indexLabel);
+            leftControls.Children.Add(_nextButton);
+        }
+
+        _metaLabel = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 0, 0),
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x71, 0x71, 0x7A))
+        };
+        leftControls.Children.Add(_metaLabel);
+
         DockPanel.SetDock(leftControls, Dock.Left);
         barDock.Children.Add(leftControls);
 
@@ -97,17 +143,17 @@ public sealed class ImageLightboxWindow : Window
             rightControls.Children.Add(_ocrButton);
         }
 
+        _copyButton = MakeButton("Copy", "Copy image to clipboard (Ctrl+C)", CopyCurrentImage);
+        _copyButton.Margin = new Thickness(0, 0, 8, 0);
+        rightControls.Children.Add(_copyButton);
+
         var saveBtn = MakeButton("Save", "Save original image", async () => await SaveOriginalAsync());
         saveBtn.Margin = new Thickness(0, 0, 8, 0);
         rightControls.Children.Add(saveBtn);
 
         if (_onDelete != null)
         {
-            var deleteBtn = MakeButton("Delete", "Delete attachment and image", () =>
-            {
-                _onDelete(_imageId);
-                Close();
-            }, isDanger: true);
+            var deleteBtn = MakeButton("Delete", "Delete attachment and image", async () => await DeleteCurrentAsync(), isDanger: true);
             rightControls.Children.Add(deleteBtn);
         }
 
@@ -123,21 +169,21 @@ public sealed class ImageLightboxWindow : Window
         transformGroup.Children.Add(_scaleTransform);
         transformGroup.Children.Add(_translateTransform);
 
-        var img = new Image
+        _image = new Image
         {
-            Source = imageSource,
+            Source = _currentSource,
             Stretch = Stretch.Uniform,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = transformGroup
         };
-        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
 
         _viewport = new Border
         {
             Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0E, 0x11)),
             ClipToBounds = true,
             Cursor = Cursors.Hand,
-            Child = img
+            Child = _image
         };
 
         _viewport.MouseWheel += (_, e) =>
@@ -183,6 +229,71 @@ public sealed class ImageLightboxWindow : Window
         Grid.SetRow(_viewport, 1);
         root.Children.Add(_viewport);
         Content = root;
+
+        UpdateHeaderInfo();
+    }
+
+    private void UpdateHeaderInfo()
+    {
+        var shortId = _imageId.Length > 8 ? _imageId[..8] : _imageId;
+        Title = _imageIds.Count > 1
+            ? $"Image Viewer ({_currentIndex + 1}/{_imageIds.Count}) — {shortId}"
+            : $"Image Viewer ({shortId})";
+        _indexLabel.Text = $"{_currentIndex + 1} / {_imageIds.Count}";
+        _metaLabel.Text = $"{_currentSource.PixelWidth} × {_currentSource.PixelHeight}";
+    }
+
+    private async Task NavigateAsync(int delta)
+    {
+        if (_imageIds.Count <= 1) return;
+        _currentIndex = (_currentIndex + delta + _imageIds.Count) % _imageIds.Count;
+        var bmp = await NoteImageStore.LoadImageAsync(_imageId) ?? NoteImageStore.TryGetCachedThumbnail(_imageId);
+        if (bmp == null) return;
+        _currentSource = bmp;
+        _image.Source = bmp;
+        ResetZoom();
+        UpdateHeaderInfo();
+    }
+
+    private void CopyCurrentImage()
+    {
+        try
+        {
+            Clipboard.SetImage(_currentSource);
+            _copyButton.Content = "Copied";
+            _ = Task.Delay(1200).ContinueWith(_ => Dispatcher.BeginInvoke(() => _copyButton.Content = "Copy"));
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show(this, "Copy failed", ex.Message);
+        }
+    }
+
+    private async Task DeleteCurrentAsync()
+    {
+        if (_onDelete == null) return;
+        var deletedId = _imageId;
+        _onDelete(deletedId);
+        _imageIds.RemoveAt(_currentIndex);
+        if (_imageIds.Count == 0)
+        {
+            Close();
+            return;
+        }
+        if (_currentIndex >= _imageIds.Count)
+            _currentIndex = _imageIds.Count - 1;
+        var bmp = await NoteImageStore.LoadImageAsync(_imageId) ?? NoteImageStore.TryGetCachedThumbnail(_imageId);
+        if (bmp != null)
+        {
+            _currentSource = bmp;
+            _image.Source = bmp;
+            ResetZoom();
+            UpdateHeaderInfo();
+        }
+        else
+        {
+            Close();
+        }
     }
 
     private void SetZoom(double newZoom)

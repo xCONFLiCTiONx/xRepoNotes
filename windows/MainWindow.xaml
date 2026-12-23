@@ -390,25 +390,28 @@
                 </Grid>
 
                 <!-- Large editor -->
-                <Grid x:Name="EditorRoot" Visibility="Collapsed" Background="{StaticResource Bg0}">
+                <Grid x:Name="EditorRoot" Visibility="Collapsed" Background="{StaticResource Bg0}"
+                      AllowDrop="True" PreviewDragOver="EditorRoot_PreviewDragOver" PreviewDrop="EditorRoot_PreviewDrop">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Border Background="{StaticResource Bg1}" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="12,8">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Button x:Name="CloseEditorButton" Style="{StaticResource GhostButton}" Content="←  Dashboard" Click="CloseEditor_Click" VerticalAlignment="Center"/>
                             <TextBox Grid.Column="1" Style="{StaticResource BareTextBox}" FontSize="17" FontWeight="SemiBold" Margin="12,0"
                                      VerticalAlignment="Center" MaxLength="200" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}"/>
                             <ComboBox x:Name="RepoCombo" Grid.Column="2" Width="190" DisplayMemberPath="Name" SelectedValuePath="Path"
                                       SelectedValue="{Binding RepoPath, Mode=TwoWay}" VerticalAlignment="Center" ToolTip="Project this note belongs to"/>
-                            <Button x:Name="MoveNotebookButton" Grid.Column="3" Style="{StaticResource GhostButton}" Content="📦  Move to…" Margin="8,0,0,0" Click="EditorMoveMenu_Click"/>
-                            <Button Grid.Column="4" Content="Undo AI" Margin="8,0,0,0" Click="Undo_Click"
+                            <Button x:Name="AddImageButton" Grid.Column="3" Style="{StaticResource GhostButton}" Content="🖼  Add Image" Margin="8,0,0,0"
+                                    ToolTip="Attach image(s) from file (or paste / drag &amp; drop)" Click="AddImage_Click"/>
+                            <Button x:Name="MoveNotebookButton" Grid.Column="4" Style="{StaticResource GhostButton}" Content="📦  Move to…" Margin="8,0,0,0" Click="EditorMoveMenu_Click"/>
+                            <Button Grid.Column="5" Content="Undo AI" Margin="8,0,0,0" Click="Undo_Click"
                                     Visibility="{Binding CanUndo, Converter={StaticResource BoolToVis}}"/>
-                            <Button Grid.Column="5" Content="✦  Format with AI" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="Ai_Click"/>
-                            <Button Grid.Column="6" Style="{StaticResource IconButton}" Content="&#xE74D;" ToolTip="Delete note" Margin="4,0,0,0" Click="Delete_Click"/>
+                            <Button Grid.Column="6" Content="✦  Format with AI" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="Ai_Click"/>
+                            <Button Grid.Column="7" Style="{StaticResource IconButton}" Content="&#xE74D;" ToolTip="Delete note" Margin="4,0,0,0" Click="Delete_Click"/>
                         </Grid>
                     </Border>
                     <Grid Grid.Row="1">

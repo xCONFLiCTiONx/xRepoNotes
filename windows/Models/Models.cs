@@ -111,6 +111,7 @@ public sealed class NoteVM : INotifyPropertyChanged
         {
             _body = body;
             Raise(nameof(Body));
+            Raise(nameof(EditableBody));
             Raise(nameof(HasBody));
             CanUndo = false;
         }
@@ -239,6 +240,7 @@ public sealed class NoteVM : INotifyPropertyChanged
         _undoBody = _body;
         _body = markdown;
         Raise(nameof(Body));
+        Raise(nameof(EditableBody));
         Raise(nameof(HasBody));
         UserEdit();
         CanUndo = true;
@@ -249,6 +251,7 @@ public sealed class NoteVM : INotifyPropertyChanged
         if (!CanUndo) return;
         _body = _undoBody;
         Raise(nameof(Body));
+        Raise(nameof(EditableBody));
         Raise(nameof(HasBody));
         UserEdit();
         CanUndo = false;

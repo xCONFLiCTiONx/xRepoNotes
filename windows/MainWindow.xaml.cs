@@ -1755,8 +1755,69 @@ public partial class MainWindow : Window
     private void UpdatePreview()
     {
         var text = _open != null ? _open.Body : "";
-        Preview.Document = MarkdownRenderer.Render(text);
+        Preview.Document = MarkdownRenderer.Render(
+            text,
+            onImageClick: imageId => _ = OpenImageLightboxForOpenNoteAsync(imageId));
         RefreshEditorAttachments();
+    }
+
+    private void AddImage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_open == null) return;
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Attach image(s)",
+            Multiselect = true,
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp|All files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == true && dlg.FileNames.Length > 0)
+        {
+            AttachImageFilesToOpenNote(dlg.FileNames);
+        }
+    }
+
+    private void EditorRoot_PreviewDragOver(object sender, DragEventArgs e)
+    {
+        if (_open != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Any(NoteImageStore.IsSupportedImageFile))
+            {
+                e.Effects = DragDropEffects.Copy;
+                e.Handled = true;
+                return;
+            }
+        }
+    }
+
+    private void EditorRoot_PreviewDrop(object sender, DragEventArgs e)
+    {
+        if (_open == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        var imageFiles = files.Where(f => File.Exists(f) && NoteImageStore.IsSupportedImageFile(f)).ToArray();
+        if (imageFiles.Length == 0) return;
+        AttachImageFilesToOpenNote(imageFiles);
+        e.Handled = true;
+    }
+
+    private void AttachImageFilesToOpenNote(IEnumerable<string> filePaths)
+    {
+        if (_open == null) return;
+        var ids = NoteImageStore.ExtractImageIds(_open.Body);
+        var added = new List<string>();
+        foreach (var path in filePaths)
+        {
+            var id = NoteImageStore.SaveImageFile(path);
+            if (!string.IsNullOrEmpty(id))
+            {
+                ids.Add(id);
+                added.Add(id);
+            }
+        }
+        if (added.Count == 0) return;
+        _open.Body = NoteImageStore.CombineBodyAndImages(_open.EditableBody, ids);
+        UpdatePreview();
+        foreach (var id in added)
+            _ = NoteImageStore.UploadImageAsync(id);
     }
 
     private void RefreshEditorAttachments()
@@ -1889,11 +1950,13 @@ public partial class MainWindow : Window
             DarkDialog.Show(this, "Image unavailable", "Could not load image.");
             return;
         }
+        var allIds = _open != null ? NoteImageStore.ExtractImageIds(_open.Body) : null;
         var win = new ImageLightboxWindow(
             imageId,
             bmp,
             onTextExtracted: text => AppendExtractedTextToOpenNote(text),
-            onDelete: id => DeleteAttachmentFromOpenNote(id))
+            onDelete: id => DeleteAttachmentFromOpenNote(id),
+            allImageIds: allIds)
         {
             Owner = this
         };
@@ -2000,7 +2063,8 @@ public partial class MainWindow : Window
     private void CardViewer_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
-        if (e.OriginalSource is DependencyObject src && FindVisualParent<System.Windows.Controls.Primitives.ScrollBar>(src) != null)
+        if (e.OriginalSource is DependencyObject src &&
+            (FindVisualParent<System.Windows.Controls.Primitives.ScrollBar>(src) != null || src is Image))
             return;
 
         _dragCardViewer = sender as FlowDocumentScrollViewer;
