@@ -2710,6 +2710,7 @@ private fun NoteImageView(
         ) {
             var scale by remember(imageId) { mutableFloatStateOf(1f) }
             var offset by remember(imageId) { mutableStateOf(Offset.Zero) }
+            var rotationDegrees by remember(imageId) { mutableFloatStateOf(0f) }
             var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
             Box(
@@ -2763,7 +2764,8 @@ private fun NoteImageView(
                                 scaleX = scale,
                                 scaleY = scale,
                                 translationX = offset.x,
-                                translationY = offset.y
+                                translationY = offset.y,
+                                rotationZ = rotationDegrees
                             )
                     )
                 }
@@ -2788,11 +2790,12 @@ private fun NoteImageView(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (scale > 1.05f) {
+                        if (scale > 1.05f || rotationDegrees != 0f) {
                             TextButton(
                                 onClick = {
                                     scale = 1f
                                     offset = Offset.Zero
+                                    rotationDegrees = 0f
                                 },
                                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFF38020))
                             ) {
@@ -2839,6 +2842,14 @@ private fun NoteImageView(
                             Spacer(Modifier.width(6.dp))
                             Text(if (isExtractingOcr) "Extracting…" else "Image to Text")
                         }
+                    }
+                    TextButton(
+                        onClick = { rotationDegrees = (rotationDegrees + 90f) % 360f },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90°", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Rotate")
                     }
                     TextButton(
                         onClick = { downloadImage() },

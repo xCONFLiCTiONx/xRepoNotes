@@ -21,8 +21,10 @@ public sealed class ImageLightboxWindow : Window
     private BitmapSource _currentSource;
     private readonly Action<string>? _onTextExtracted;
     private readonly Action<string>? _onDelete;
+    private readonly RotateTransform _rotateTransform = new(0);
     private readonly ScaleTransform _scaleTransform = new(1.0, 1.0);
     private readonly TranslateTransform _translateTransform = new(0, 0);
+    private double _rotationDegrees;
     private readonly TextBlock _zoomLabel;
     private readonly TextBlock _metaLabel;
     private readonly Button _prevButton;
@@ -67,6 +69,7 @@ public sealed class ImageLightboxWindow : Window
             else if (e.Key == Key.OemPlus || e.Key == Key.Add) { SetZoom(_zoom * 1.25); e.Handled = true; }
             else if (e.Key == Key.OemMinus || e.Key == Key.Subtract) { SetZoom(_zoom / 1.25); e.Handled = true; }
             else if (e.Key == Key.D0 || e.Key == Key.NumPad0) { ResetZoom(); e.Handled = true; }
+            else if (e.Key == Key.R) { Rotate90(); e.Handled = true; }
             else if (e.Key == Key.Left && _imageIds.Count > 1) { await NavigateAsync(-1); e.Handled = true; }
             else if (e.Key == Key.Right && _imageIds.Count > 1) { await NavigateAsync(1); e.Handled = true; }
             else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) { CopyCurrentImage(); e.Handled = true; }
@@ -97,13 +100,16 @@ public sealed class ImageLightboxWindow : Window
             Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5))
         };
         var zoomInBtn = MakeButton("+", "Zoom in (+)", () => SetZoom(_zoom * 1.25));
-        var resetBtn = MakeButton("Reset", "Reset zoom (0)", ResetZoom);
+        var resetBtn = MakeButton("Reset", "Reset zoom & rotation (0)", ResetZoom);
         resetBtn.Margin = new Thickness(8, 0, 0, 0);
+        var rotateBtn = MakeButton("↻ Rotate", "Rotate 90° clockwise (R)", Rotate90);
+        rotateBtn.Margin = new Thickness(8, 0, 0, 0);
 
         leftControls.Children.Add(zoomOutBtn);
         leftControls.Children.Add(_zoomLabel);
         leftControls.Children.Add(zoomInBtn);
         leftControls.Children.Add(resetBtn);
+        leftControls.Children.Add(rotateBtn);
 
         _prevButton = MakeButton("‹", "Previous image (Left Arrow)", async () => await NavigateAsync(-1));
         _prevButton.Margin = new Thickness(14, 0, 0, 0);
@@ -167,6 +173,7 @@ public sealed class ImageLightboxWindow : Window
 
         // Zoomable / pannable viewport
         var transformGroup = new TransformGroup();
+        transformGroup.Children.Add(_rotateTransform);
         transformGroup.Children.Add(_scaleTransform);
         transformGroup.Children.Add(_translateTransform);
 
@@ -260,7 +267,10 @@ public sealed class ImageLightboxWindow : Window
     {
         try
         {
-            Clipboard.SetImage(_currentSource);
+            BitmapSource toCopy = _rotationDegrees == 0
+                ? _currentSource
+                : new TransformedBitmap(_currentSource, new RotateTransform(_rotationDegrees));
+            Clipboard.SetImage(toCopy);
             _copyButton.Content = "Copied";
             _ = Task.Delay(1200).ContinueWith(_ => Dispatcher.BeginInvoke(() => _copyButton.Content = "Copy"));
         }
@@ -310,9 +320,17 @@ public sealed class ImageLightboxWindow : Window
         _zoomLabel.Text = $"{(int)Math.Round(_zoom * 100)}%";
     }
 
+    private void Rotate90()
+    {
+        _rotationDegrees = (_rotationDegrees + 90) % 360;
+        _rotateTransform.Angle = _rotationDegrees;
+    }
+
     private void ResetZoom()
     {
         _zoom = 1.0;
+        _rotationDegrees = 0;
+        _rotateTransform.Angle = 0;
         _scaleTransform.ScaleX = 1.0;
         _scaleTransform.ScaleY = 1.0;
         _translateTransform.X = 0;

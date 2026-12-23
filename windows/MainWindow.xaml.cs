@@ -2586,7 +2586,7 @@ public partial class MainWindow : Window
     {
         if (NoteOf(sender) is not { } n || n.IsBusy) return;
 
-        if (string.IsNullOrWhiteSpace(n.Body))
+        if (string.IsNullOrWhiteSpace(n.EditableBody))
         {
             DarkDialog.Show(this, "Nothing to format", "Add some text to the note first.");
             return;
@@ -2623,14 +2623,20 @@ public partial class MainWindow : Window
         }
 
         var sent = n.Body;
+        var textToFormat = n.EditableBody;
+        var preservedImageIds = NoteImageStore.ExtractImageIds(sent);
         n.AiCts = new CancellationTokenSource();
         n.BusyText = "Formatting with AI…";
         n.IsBusy = true;
         try
         {
-            var md = await AiFormatter.FormatAsync(url, key, model, sent, n.AiCts.Token);
+            var md = await AiFormatter.FormatAsync(url, key, model, textToFormat, n.AiCts.Token);
             if (n.Body != sent) throw new AiException("The note changed while the AI was working, so the result was discarded.");
-            n.ApplyAi(md);
+            var cleanMd = NoteImageStore.StripInternalImageMarkdown(md);
+            var combined = NoteImageStore.CombineBodyAndImages(cleanMd, preservedImageIds);
+            n.ApplyAi(combined);
+            if (ReferenceEquals(n, _open))
+                UpdatePreview();
         }
         catch (OperationCanceledException) { }
         catch (AiException ex) { DarkDialog.Show(this, "AI formatting didn't apply", ex.Message); }
