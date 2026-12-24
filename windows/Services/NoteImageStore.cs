@@ -447,6 +447,7 @@ public static class NoteImageStore
     public static string StripInternalImageMarkdown(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";
+        if (!InternalImageRegex.IsMatch(text)) return text;
         var lines = text.Replace("\r\n", "\n").Split('\n')
             .Where(l => !InternalImageRegex.IsMatch(l.Trim()) || !string.IsNullOrWhiteSpace(InternalImageRegex.Replace(l.Trim(), "")));
         var joined = string.Join("\n", lines);

@@ -154,6 +154,8 @@ public sealed class NoteVM : INotifyPropertyChanged
 
     public bool HasTitle => !string.IsNullOrWhiteSpace(_title);
 
+    private bool _updatingEditableBody;
+
     public string Body
     {
         get => _body;
@@ -163,7 +165,8 @@ public sealed class NoteVM : INotifyPropertyChanged
             {
                 _body = value;
                 Raise();
-                Raise(nameof(EditableBody));
+                if (!_updatingEditableBody)
+                    Raise(nameof(EditableBody));
                 Raise(nameof(HasBody));
                 CanUndo = false;
                 UserEdit();
@@ -179,7 +182,11 @@ public sealed class NoteVM : INotifyPropertyChanged
             var imageIds = Services.NoteImageStore.ExtractImageIds(_body);
             var combined = Services.NoteImageStore.CombineBodyAndImages(value, imageIds);
             if (_body != combined)
-                Body = combined;
+            {
+                _updatingEditableBody = true;
+                try { Body = combined; }
+                finally { _updatingEditableBody = false; }
+            }
         }
     }
 
