@@ -1209,6 +1209,12 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                     } else {
                                         val editImageIds = remember(pageContent) { NoteImageStore.extractImageIds(pageContent) }
                                         val cleanEditBody = remember(pageContent) { NoteImageStore.stripInternalImageMarkdown(pageContent) }
+                                        var editDraft by remember { mutableStateOf(cleanEditBody) }
+                                        LaunchedEffect(pageContent) {
+                                            if (NoteImageStore.combineBodyAndImages(editDraft, editImageIds) != pageContent) {
+                                                editDraft = cleanEditBody
+                                            }
+                                        }
                                         Column(
                                             Modifier
                                                 .fillMaxSize()
@@ -1216,8 +1222,9 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                 .imePadding()
                                         ) {
                                             BasicTextField(
-                                                value = cleanEditBody,
+                                                value = editDraft,
                                                 onValueChange = { updatedClean ->
+                                                    editDraft = updatedClean
                                                     savePage(body = NoteImageStore.combineBodyAndImages(updatedClean, editImageIds))
                                                 },
                                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 160.dp),
@@ -1229,7 +1236,7 @@ fun TextEditorScreen(viewModel: MainViewModel, onOpenClick: () -> Unit, onSaveAs
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                                 decorationBox = { inner ->
-                                                    if (cleanEditBody.isEmpty()) Text("Start writing… Markdown supports headings, lists, checklists, tables, code and links.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    if (editDraft.isEmpty()) Text("Start writing… Markdown supports headings, lists, checklists, tables, code and links.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     inner()
                                                 }
                                             )

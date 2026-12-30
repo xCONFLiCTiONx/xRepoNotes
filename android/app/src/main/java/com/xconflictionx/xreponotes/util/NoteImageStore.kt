@@ -301,6 +301,7 @@ object NoteImageStore {
         internalImageRegex.findAll(markdown).map { it.groupValues[1] }.distinct().toList()
 
     fun stripInternalImageMarkdown(text: String): String {
+        if (!internalImageRegex.containsMatchIn(text)) return text
         val cleaned = text.lines()
             .filterNot { line -> internalImageRegex.matches(line.trim()) }
             .joinToString("\n")
