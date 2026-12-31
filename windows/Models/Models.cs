@@ -22,15 +22,33 @@ public static class RepoColors
 
     public static (Brush accent, Brush chip, Brush card) For(string repoPath)
     {
-        if (Cache.TryGetValue(repoPath, out var c)) return c;
+        var unwrapped = xRepoNotes.Services.Database.UnwrapRepoPath(repoPath).Trim();
+        if (Cache.TryGetValue(unwrapped, out var c)) return c;
 
         Color accent;
-        if (repoPath.Length == 0) accent = Color.FromRgb(0x8A, 0x94, 0xA6);
+        if (unwrapped.Length == 0 ||
+            string.Equals(unwrapped, "General", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unwrapped, xRepoNotes.Services.Database.PersonalRepoPath, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unwrapped, xRepoNotes.Services.Database.ProjectsRepoPath, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unwrapped, xRepoNotes.Services.Database.WorkRepoPath, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unwrapped, "work", StringComparison.OrdinalIgnoreCase))
+        {
+            accent = Color.FromRgb(0x8A, 0x94, 0xA6);
+        }
         else
         {
-            uint h = 2166136261;
-            foreach (var ch in Path.GetFileName(repoPath).ToLowerInvariant()) h = (h ^ ch) * 16777619;
-            accent = FromHsl(h % 360, 0.60, 0.64);
+            var normalized = unwrapped.TrimEnd('\\', '/');
+            var name = Path.GetFileName(normalized).Trim().ToLowerInvariant();
+            if (name.Length == 0 || name == "general")
+            {
+                accent = Color.FromRgb(0x8A, 0x94, 0xA6);
+            }
+            else
+            {
+                uint h = 2166136261;
+                foreach (var ch in name) h = (h ^ ch) * 16777619;
+                accent = FromHsl(h % 360, 0.60, 0.64);
+            }
         }
         var chip = Color.FromArgb(0x30, accent.R, accent.G, accent.B);
         // card = Bg2 (#1E232B) tinted with the accent
@@ -38,7 +56,7 @@ public static class RepoColors
         var card = Color.FromRgb(Mix(0x1E, accent.R), Mix(0x23, accent.G), Mix(0x2B, accent.B));
 
         static Brush F(Color col) { var b = new SolidColorBrush(col); b.Freeze(); return b; }
-        return Cache[repoPath] = (F(accent), F(chip), F(card));
+        return Cache[unwrapped] = (F(accent), F(chip), F(card));
     }
 
     private static Color FromHsl(double h, double s, double l)

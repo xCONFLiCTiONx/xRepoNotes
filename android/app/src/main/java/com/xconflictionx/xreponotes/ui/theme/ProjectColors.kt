@@ -10,12 +10,29 @@ import java.util.Locale
  */
 fun projectAccentColor(repoPath: String): Color {
     val trimmed = repoPath.trim()
-    if (trimmed.isEmpty() || trimmed.equals("General", true) || trimmed.equals("Work Notebook", true) || trimmed.equals("Projects Notebook", true)) {
+    if (trimmed.isEmpty() ||
+        trimmed.equals("General", true) ||
+        trimmed.equals("Personal Notebook", true) ||
+        trimmed.equals("Work Notebook", true) ||
+        trimmed.equals("Projects Notebook", true) ||
+        trimmed.equals("Vault - Personal", true) ||
+        trimmed.equals("Vault - Projects", true) ||
+        trimmed.equals("Vault - Work", true) ||
+        trimmed.equals("Vault - Server Vault", true)
+    ) {
         return Color(0xFF8A94A6)
     }
 
     val normalized = trimmed.replace('\\', '/').trimEnd('/')
-    val name = normalized.substringAfterLast('/').substringAfterLast(':').lowercase(Locale.ROOT)
+    val name = normalized.substringAfterLast('/').substringAfterLast(':').trim().lowercase(Locale.ROOT)
+    if (name.isEmpty() ||
+        name == "general" ||
+        name == "personal notebook" ||
+        name == "work notebook" ||
+        name == "projects notebook"
+    ) {
+        return Color(0xFF8A94A6)
+    }
     return fromHsl(fnv1aHue(name), 0.60, 0.64)
 }
 
