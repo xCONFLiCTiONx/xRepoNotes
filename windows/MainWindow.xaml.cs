@@ -111,6 +111,7 @@ public partial class MainWindow : Window
         _vaultLockedDb = new Database(remoteEnabled: true, databaseFileName: "vault_locked.db", scope: NoteScope.VaultLocked);
         SyncRemoteDbSettings();
         AutoBackupService.Initialize(_db);
+        GitHubBackupService.Initialize(_db);
 
         // Pre-clamp and restore window size, position, and maximized state BEFORE the window is displayed
         InitWindowBoundsPreLoad();
@@ -214,6 +215,7 @@ public partial class MainWindow : Window
                 _dirty.Clear();
             }
             AutoBackupService.FlushIfPending();
+            GitHubBackupService.Shutdown();
             SaveWindowBounds();
         };
     }

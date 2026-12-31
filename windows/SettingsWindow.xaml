@@ -61,6 +61,19 @@
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
                    Text="Automatic backups are continuously maintained in %LOCALAPPDATA%\xRepoNotes\Backups (xRepoNotes-latest.db + images) for cloud backup tools like xBackup. You can also export a manual backup or import one into the Server."/>
 
+        <Border Height="1" Background="{StaticResource Border}" Margin="0,14,0,10"/>
+        <DockPanel>
+            <Button DockPanel.Dock="Right" x:Name="GitHubBackupBtn" Content="GitHub Backup &amp; Sign In…" Padding="12,5" Click="GitHubBackup_Click"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="GitHub Offsite Backup (Private)" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Border x:Name="GitHubStatusBadgeBorder" Margin="8,0,0,0" Padding="6,1" CornerRadius="4" VerticalAlignment="Center" Background="#228B949E">
+                    <TextBlock x:Name="GitHubStatusBadge" Text="● NOT CONFIGURED" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDim}"/>
+                </Border>
+            </StackPanel>
+        </DockPanel>
+        <TextBlock x:Name="GitHubSummaryText" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
+                   Text="Back up %LOCALAPPDATA%\xRepoNotes\Backups one-way to a single PRIVATE GitHub repository on an hourly to daily schedule."/>
+
         <Border Height="1" Background="{StaticResource Border}" Margin="0,18,0,14"/>
 
         <DockPanel Margin="0,0,0,10">

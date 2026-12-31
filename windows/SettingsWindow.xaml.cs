@@ -54,6 +54,7 @@ public partial class SettingsWindow : Window
             SetKeyBadge(KeyStatus.NotSet);
         }
         _suppressKeyEvents = false;
+        RefreshGitHubBackupSummary();
 
         SourceInitialized += (_, _) => FitToVisibleWorkArea();
         Loaded += async (_, _) =>
@@ -395,6 +396,41 @@ public partial class SettingsWindow : Window
         {
             if (btn != null) btn.IsEnabled = true;
         }
+    }
+
+    private void RefreshGitHubBackupSummary()
+    {
+        var status = GitHubBackupService.GetStatus(_db);
+        if (status.IsSignedIn && status.IsEnabled)
+        {
+            GitHubStatusBadge.Text = $"● ACTIVE (@{status.Username})";
+            GitHubStatusBadge.Foreground = new SolidColorBrush(Color.FromRgb(0x4E, 0xCA, 0x81));
+            GitHubStatusBadgeBorder.Background = new SolidColorBrush(Color.FromArgb(0x33, 0x4E, 0xCA, 0x81));
+            var cadence = status.IntervalHours == 1 ? "hourly" : status.IntervalHours == 24 ? "daily (every 24h)" : $"every {status.IntervalHours} hours";
+            var lastPush = status.LastPushUtc is DateTimeOffset lp ? $" • Last push: {lp.ToLocalTime():g}" : "";
+            GitHubSummaryText.Text = $"Private repo: {status.Username}/{status.RepoName} • Checks {cadence} (one-way backup only){lastPush}";
+        }
+        else if (status.IsSignedIn)
+        {
+            GitHubStatusBadge.Text = $"● PAUSED (@{status.Username})";
+            GitHubStatusBadge.Foreground = new SolidColorBrush(Color.FromRgb(0xE3, 0xB3, 0x41));
+            GitHubStatusBadgeBorder.Background = new SolidColorBrush(Color.FromArgb(0x33, 0xE3, 0xB3, 0x41));
+            GitHubSummaryText.Text = $"Signed in as @{status.Username} ({status.RepoName}, private), but automatic backup is paused.";
+        }
+        else
+        {
+            GitHubStatusBadge.Text = "● NOT CONFIGURED";
+            GitHubStatusBadge.Foreground = new SolidColorBrush(Color.FromRgb(0x8B, 0x94, 0x9E));
+            GitHubStatusBadgeBorder.Background = new SolidColorBrush(Color.FromArgb(0x22, 0x8B, 0x94, 0x9E));
+            GitHubSummaryText.Text = "Back up %LOCALAPPDATA%\\xRepoNotes\\Backups one-way to a single PRIVATE GitHub repository on an hourly to daily schedule.";
+        }
+    }
+
+    private void GitHubBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var modal = new GitHubBackupWindow(_db) { Owner = this };
+        modal.ShowDialog();
+        RefreshGitHubBackupSummary();
     }
 
     private async void ExportBackup_Click(object sender, RoutedEventArgs e)
