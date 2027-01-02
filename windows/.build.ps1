@@ -45,8 +45,24 @@ param(
     [switch]$Clean,
     [switch]$Run,
     [switch]$Publish,
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [switch]$Help
 )
+
+if ($Help) {
+    Write-Host @'
+Usage: .\.build.ps1 [options]
+  Build, run, or publish script for xRepoNotes.
+
+  -Configuration <Release|Debug>   Build configuration: "Release" (default) or "Debug".
+  -Clean                           Cleans previous build output and bin/obj directories before compiling.
+  -Run                             Runs the built application immediately after a successful build.
+  -Publish                         Publishes a standalone or ready-to-deploy release folder.
+  -OutputDir <string>              Custom destination directory for publish output (optional).
+  -Help                            Show this help
+'@
+    return
+}
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path

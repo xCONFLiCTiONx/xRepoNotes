@@ -21,8 +21,23 @@ param(
     [switch]$RebuildApp,
     [switch]$Install,
     [string]$OutputDir = "",
-    [string]$IsccPath  = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    [string]$IsccPath  = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    [switch]$Help
 )
+
+if ($Help) {
+    Write-Host @'
+Usage: .\.build-Installer.ps1 [options]
+  Builds the standalone Inno Setup 6 installer (xRepoNotes-Setup.exe) for xRepoNotes.
+
+  -RebuildApp                      Runs .\.build.ps1 first to compile and deploy the latest Release bi...
+  -Install                         Silently runs the generated installer after compilation to apply re...
+  -OutputDir <string>              Directory where xRepoNotes-Setup.exe will be placed (defaults to th...
+  -IsccPath <string>               Path to Inno Setup ISCC.exe
+  -Help                            Show this help
+'@
+    return
+}
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"

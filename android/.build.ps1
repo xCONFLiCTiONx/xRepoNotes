@@ -1,4 +1,19 @@
 #Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [switch]$Help
+)
+
+if ($Help) {
+    Write-Host @'
+Usage: .\.build.ps1 [-Help]
+  Build/deploy script for xRepoNotes (android)
+
+  -Help                            Show this help
+'@
+    return
+}
+
 $ErrorActionPreference = "Stop"
 
 Set-Location $PSScriptRoot
