@@ -4,10 +4,11 @@
     Universal Release packager for xCONFLiCTiONx public repositories.
 
 .DESCRIPTION
-    Auto-detects Windows, Android, Chrome Extension, VS Code Extension (.vsix), and Web targets
-    in the repository, optionally unifies/bumps versions, builds Release packages into .\dist,
-    generates SHA256SUMS.txt + RELEASE_NOTES.md, and optionally commits/pushes version bumps and
-    creates or updates a GitHub Release via `gh`.
+    Auto-detects Windows, Android, Chrome Extension, VS Code Extension (.vsix), Web,
+    Unity, Godot, and Bundle (scripts/server/vault/filters) targets in the repository,
+    optionally unifies/bumps versions, builds Release packages into .\dist,
+    generates SHA256SUMS.txt + RELEASE_NOTES.md, and optionally commits/pushes version bumps
+    and creates or updates a GitHub Release via `gh`.
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +16,7 @@ param(
     [string]$OutputDir = "",
     [string]$Tag = "",
     [string]$Repo = "",
-    [ValidateSet("All", "Windows", "Android", "Chrome", "VSCode", "Web")]
+    [ValidateSet("All", "Windows", "Android", "Chrome", "VSCode", "Web", "Unity", "Godot", "Bundle")]
     [string[]]$Only = @("All"),
     [switch]$SkipBuild,
     [switch]$RebuildNative,
@@ -44,18 +45,18 @@ $ErrorActionPreference = "Stop"
 if ($ExtraArgs) {
     foreach ($arg in $ExtraArgs) {
         switch -Regex ($arg) {
-            '^--(help|h)$'                    { $Help = $true }
-            '^--(overwrite|clobber)$'         { $Overwrite = $true }
-            '^--upload$'                      { $Upload = $true }
+            '^--(help|h)$'                      { $Help = $true }
+            '^--(overwrite|clobber)$'           { $Overwrite = $true }
+            '^--upload$'                        { $Upload = $true }
             '^--(commit|push|commit-and-push)$' { $CommitAndPush = $true }
-            '^--draft$'                       { $Draft = $true }
-            '^--prerelease$'                  { $Prerelease = $true }
-            '^--no-?discussion$'              { $NoDiscussion = $true }
-            '^--skip-?build$'                 { $SkipBuild = $true }
-            '^--rebuild-?native$'             { $RebuildNative = $true }
-            '^--pack-?crx$'                   { $PackCrx = $true }
-            '^--yes$'                         { $Yes = $true }
-            '^--no-?prompt$'                  { $NoPrompt = $true }
+            '^--draft$'                         { $Draft = $true }
+            '^--prerelease$'                    { $Prerelease = $true }
+            '^--no-?discussion$'                { $NoDiscussion = $true }
+            '^--skip-?build$'                   { $SkipBuild = $true }
+            '^--rebuild-?native$'               { $RebuildNative = $true }
+            '^--pack-?crx$'                     { $PackCrx = $true }
+            '^--yes$'                           { $Yes = $true }
+            '^--no-?prompt$'                    { $NoPrompt = $true }
             default { throw "Unknown argument: '$arg'. Run .\.package.ps1 -Help for usage." }
         }
     }
@@ -67,8 +68,8 @@ Usage: .\.package.ps1 [options]
   Package Release builds into .\dist and optionally commit, push, & upload to GitHub.
 
   -Version <x.y.z>    Bump/unify component versions before building
-  -Only <targets>     All (default), Windows, Android, Chrome, VSCode, Web
-  -SkipBuild          Package existing Release builds without recompiling
+  -Only <targets>     All (default), Windows, Android, Chrome, VSCode, Web, Unity, Godot, Bundle
+  -SkipBuild          Package existing Release builds without recompiling/validating
   -RebuildNative      Rebuild native libs before building (if supported)
   -PackCrx            Also pack .crx for Chrome extensions
   -CommitAndPush      Commit version files & push HEAD (-Push, --push)
@@ -130,16 +131,46 @@ function Get-RepoRelativePath {
     return ($FullPath -replace '\\', '/')
 }
 
+function Invoke-QuietNative {
+    param([scriptblock]$ScriptBlock)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $ScriptBlock 2>$null
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Get-LatestGitNumericVersion {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
+    $tags = @(Invoke-QuietNative { & git -C $RepoRoot tag --list --sort=-v:refname })
+    $ok = ($LASTEXITCODE -eq 0 -and $tags.Count -gt 0)
+    $global:LASTEXITCODE = 0
+    if ($ok) {
+        foreach ($t in $tags) {
+            $clean = "$t".Trim().TrimStart('v', 'V')
+            if ($clean -match '^\d+(\.\d+){1,3}$') { return $clean }
+        }
+    }
+    return $null
+}
+
 function Discover-RepoTargets {
     $targets = [PSCustomObject]@{
-        Windows = New-Object System.Collections.Generic.List[object]
-        Android = New-Object System.Collections.Generic.List[object]
-        Chrome  = New-Object System.Collections.Generic.List[object]
-        VSCode  = New-Object System.Collections.Generic.List[object]
-        Web     = New-Object System.Collections.Generic.List[object]
+        Windows   = New-Object System.Collections.Generic.List[object]
+        Android   = New-Object System.Collections.Generic.List[object]
+        Chrome    = New-Object System.Collections.Generic.List[object]
+        VSCode    = New-Object System.Collections.Generic.List[object]
+        Web       = New-Object System.Collections.Generic.List[object]
+        Unity     = New-Object System.Collections.Generic.List[object]
+        Godot     = New-Object System.Collections.Generic.List[object]
+        Bundle    = New-Object System.Collections.Generic.List[object]
+        AuxFiles  = New-Object System.Collections.Generic.List[object]
     }
 
-    $skipSubdirs = @(".git", ".idea", ".vs", ".vscode", "node_modules", "dist", "build", "artifacts", "Backups", "bin", "obj", "tools", "docs", "assets", "assets-src", "tests")
+    $skipSubdirs = @(".git", ".idea", ".vs", ".vscode", "node_modules", "dist", "build", "artifacts", "Backups", "bin", "obj", "tools", "docs", "assets", "assets-src", "tests", "Library", "Temp", "Logs", "UserSettings", "Builds")
     $candidateDirs = New-Object System.Collections.Generic.List[string]
     $candidateDirs.Add($RepoRoot)
     Get-ChildItem -Path $RepoRoot -Directory -Force -ErrorAction SilentlyContinue |
@@ -181,9 +212,19 @@ function Discover-RepoTargets {
         $gradleGroovy = Join-Path $dir "app\build.gradle"
         $gradleFile = if (Test-Path $gradleKts) { $gradleKts } elseif (Test-Path $gradleGroovy) { $gradleGroovy } else { $null }
         if ($gradleFile) {
+            $wearMods = New-Object System.Collections.Generic.List[object]
+            foreach ($wm in @("wear", "wear-relay")) {
+                foreach ($gf in @((Join-Path $dir "$wm\build.gradle.kts"), (Join-Path $dir "$wm\build.gradle"))) {
+                    if (Test-Path $gf) {
+                        $wearMods.Add([PSCustomObject]@{ Name = $wm; GradleFile = $gf })
+                        break
+                    }
+                }
+            }
             $targets.Android.Add([PSCustomObject]@{
-                Dir        = $dir
-                GradleFile = $gradleFile
+                Dir         = $dir
+                GradleFile  = $gradleFile
+                WearModules = $wearMods
             })
         }
 
@@ -202,7 +243,33 @@ function Discover-RepoTargets {
         }
     }
 
-    # 4. Root VS Code Extension or Web Static target
+    # 4. Unity target (ProjectSettings\ProjectSettings.asset at repo root)
+    $unitySettings = Join-Path $RepoRoot "ProjectSettings\ProjectSettings.asset"
+    if (Test-Path $unitySettings) {
+        $winBuild = Join-Path $RepoRoot ".build.ps1"
+        $andBuild = Join-Path $RepoRoot ".build-android.ps1"
+        $targets.Unity.Add([PSCustomObject]@{
+            Dir                = $RepoRoot
+            SettingsPath       = $unitySettings
+            WinBuildScript     = if (Test-Path $winBuild) { $winBuild } else { $null }
+            AndroidBuildScript = if (Test-Path $andBuild) { $andBuild } else { $null }
+        })
+    }
+
+    # 5. Godot target (project.godot at repo root)
+    $godotProject = Join-Path $RepoRoot "project.godot"
+    if (Test-Path $godotProject) {
+        $godotBuild = Join-Path $RepoRoot ".build.ps1"
+        $exportPresets = Join-Path $RepoRoot "export_presets.cfg"
+        $targets.Godot.Add([PSCustomObject]@{
+            Dir           = $RepoRoot
+            ProjectFile   = $godotProject
+            BuildScript   = if (Test-Path $godotBuild) { $godotBuild } else { $null }
+            ExportPresets = if (Test-Path $exportPresets) { $exportPresets } else { $null }
+        })
+    }
+
+    # 6. Root VS Code Extension or Web Static target
     $rootPkgPath = Join-Path $RepoRoot "package.json"
     if (Test-Path $rootPkgPath) {
         try {
@@ -226,6 +293,45 @@ function Discover-RepoTargets {
         } catch {}
     }
 
+    # Track auxiliary version manifests in multi-component repos (e.g. xProjectFilms, xAssistant)
+    if ($targets.VSCode.Count -eq 0 -and $targets.Web.Count -eq 0) {
+        foreach ($relPkg in @("package.json", "video\package.json")) {
+            $p = Join-Path $RepoRoot $relPkg
+            if (Test-Path $p) {
+                try {
+                    $pj = Get-Content $p -Raw | ConvertFrom-Json
+                    if ($null -ne (Get-Prop $pj "version")) {
+                        $targets.AuxFiles.Add([PSCustomObject]@{ Kind = "PackageJson"; Path = $p; Label = ($relPkg -replace '\\', '/') })
+                    }
+                } catch {}
+            }
+        }
+    }
+    foreach ($relPy in @("pyproject.toml", "server\pyproject.toml", "analyzer\pyproject.toml")) {
+        $p = Join-Path $RepoRoot $relPy
+        if ((Test-Path $p) -and ((Get-Content $p -Raw) -match '(?m)^version\s*=\s*"([^"]+)"')) {
+            $targets.AuxFiles.Add([PSCustomObject]@{ Kind = "PyProject"; Path = $p; Label = ($relPy -replace '\\', '/') })
+        }
+    }
+
+    # 7. Fallback Bundle target (scripts, vaults, filter lists, servers, Node/Python services without installers)
+    $specificCount = $targets.Windows.Count + $targets.Android.Count + $targets.Chrome.Count + $targets.VSCode.Count + $targets.Web.Count + $targets.Unity.Count + $targets.Godot.Count
+    if ($specificCount -eq 0) {
+        $hasContent = @(Get-ChildItem -Path $RepoRoot -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notin @(".git", ".package.ps1", "dist") }).Count -gt 0
+        if ($hasContent) {
+            $versionFile = Join-Path $RepoRoot "VERSION"
+            $pkgJson = if (Test-Path $rootPkgPath) { $rootPkgPath } else { $null }
+            $pyProj = Join-Path $RepoRoot "pyproject.toml"
+            $targets.Bundle.Add([PSCustomObject]@{
+                Dir         = $RepoRoot
+                PackageJson = $pkgJson
+                PyProject   = if (Test-Path $pyProj) { $pyProj } else { $null }
+                VersionFile = $versionFile
+            })
+        }
+    }
+
     return $targets
 }
 
@@ -236,12 +342,10 @@ function Get-RepoVersionInfo {
     $versionFiles = New-Object System.Collections.Generic.List[string]
 
     foreach ($w in $Targets.Windows) {
-        $winFound = $null
         foreach ($cs in $w.CsprojFiles) {
             $csText = Get-Content $cs.FullName -Raw
             if ($csText -match '<Version>([^<]+)</Version>') {
                 $v = $Matches[1].Trim()
-                if (-not $winFound) { $winFound = $v }
                 $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = $cs.Name; Version = $v; Extra = "" })
                 $versionFiles.Add((Get-RepoRelativePath $cs.FullName))
             }
@@ -250,7 +354,6 @@ function Get-RepoVersionInfo {
             $cmText = Get-Content $w.CMakeFile -Raw
             if ($cmText -match 'project\([^\)]*?\bVERSION\s+([0-9]+(?:\.[0-9]+){1,3})') {
                 $v = $Matches[1].Trim()
-                if (-not $winFound) { $winFound = $v }
                 $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = "CMakeLists.txt"; Version = $v; Extra = "" })
                 $versionFiles.Add((Get-RepoRelativePath $w.CMakeFile))
             }
@@ -258,15 +361,17 @@ function Get-RepoVersionInfo {
         $instText = Get-Content $w.InstallerScript -Raw
         if ($instText -match '\[string\]\$Version\s*=\s*"([^"]+)"') {
             $v = $Matches[1].Trim()
-            if (-not $winFound) { $winFound = $v }
-            $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = (Split-Path -Leaf $w.InstallerScript); Version = $v; Extra = "" })
-            $versionFiles.Add((Get-RepoRelativePath $w.InstallerScript))
+            if ($v) {
+                $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = (Split-Path -Leaf $w.InstallerScript); Version = $v; Extra = "" })
+                $versionFiles.Add((Get-RepoRelativePath $w.InstallerScript))
+            }
         }
         elseif ($instText -match '\$version\s*=\s*"([^"]+)"') {
             $v = $Matches[1].Trim()
-            if (-not $winFound) { $winFound = $v }
-            $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = (Split-Path -Leaf $w.InstallerScript); Version = $v; Extra = "" })
-            $versionFiles.Add((Get-RepoRelativePath $w.InstallerScript))
+            if ($v) {
+                $entries.Add([PSCustomObject]@{ Type = "Windows"; Label = (Split-Path -Leaf $w.InstallerScript); Version = $v; Extra = "" })
+                $versionFiles.Add((Get-RepoRelativePath $w.InstallerScript))
+            }
         }
     }
 
@@ -276,6 +381,41 @@ function Get-RepoVersionInfo {
         $vc = if ($gText -match 'versionCode\s*=?\s*(\d+)') { [int]$Matches[1] } else { 1 }
         $entries.Add([PSCustomObject]@{ Type = "Android"; Label = "Android"; Version = $vn; Extra = "versionCode $vc"; Code = $vc })
         $versionFiles.Add((Get-RepoRelativePath $a.GradleFile))
+
+        foreach ($wm in $a.WearModules) {
+            $wText = Get-Content $wm.GradleFile -Raw
+            $wvn = if ($wText -match 'versionName\s*=?\s*"([^"]+)"') { $Matches[1].Trim() } else { $vn }
+            $wvc = if ($wText -match 'versionCode\s*=?\s*(\d+)') { [int]$Matches[1] } else { 1 }
+            $entries.Add([PSCustomObject]@{ Type = "AndroidWear"; Label = "Android ($($wm.Name))"; Version = $wvn; Extra = "versionCode $wvc"; Code = $wvc })
+            $versionFiles.Add((Get-RepoRelativePath $wm.GradleFile))
+        }
+    }
+
+    foreach ($u in $Targets.Unity) {
+        $uText = Get-Content $u.SettingsPath -Raw
+        $uv = if ($uText -match '(?m)^\s*bundleVersion:\s*(\S+)') { $Matches[1].Trim() } else { "1.0.0" }
+        $uc = if ($uText -match '(?m)^\s*AndroidBundleVersionCode:\s*(\d+)') { [int]$Matches[1] } else { 1 }
+        $extra = if ($u.AndroidBuildScript) { "versionCode $uc" } else { "" }
+        $entries.Add([PSCustomObject]@{ Type = "Unity"; Label = "Unity"; Version = $uv; Extra = $extra; Code = $uc })
+        $versionFiles.Add((Get-RepoRelativePath $u.SettingsPath))
+    }
+
+    foreach ($g in $Targets.Godot) {
+        $gText = Get-Content $g.ProjectFile -Raw
+        $gv = if ($gText -match '(?m)^config/version="([^"]+)"') {
+            $Matches[1].Trim()
+        } elseif (Test-Path (Join-Path $g.Dir "VERSION")) {
+            (Get-Content (Join-Path $g.Dir "VERSION") -Raw).Trim()
+        } else {
+            $gitVer = Get-LatestGitNumericVersion
+            if ($gitVer) { $gitVer } else { "1.0.0" }
+        }
+        $entries.Add([PSCustomObject]@{ Type = "Godot"; Label = "Godot"; Version = $gv; Extra = "" })
+        if ($gText -match '(?m)^config/version=') {
+            $versionFiles.Add((Get-RepoRelativePath $g.ProjectFile))
+        } elseif (Test-Path (Join-Path $g.Dir "VERSION")) {
+            $versionFiles.Add("VERSION")
+        }
     }
 
     foreach ($c in $Targets.Chrome) {
@@ -297,6 +437,52 @@ function Get-RepoVersionInfo {
         $wv = [string]$p.version
         $entries.Add([PSCustomObject]@{ Type = "Web"; Label = "Website"; Version = $wv; Extra = "" })
         $versionFiles.Add((Get-RepoRelativePath $web.PackageJson))
+    }
+
+    foreach ($b in $Targets.Bundle) {
+        $bv = $null
+        if ($b.PackageJson -and (Test-Path $b.PackageJson)) {
+            try {
+                $p = Get-Content $b.PackageJson -Raw | ConvertFrom-Json
+                $bv = [string](Get-Prop $p "version")
+                if ($bv) { $versionFiles.Add((Get-RepoRelativePath $b.PackageJson)) }
+            } catch {}
+        }
+        if (-not $bv -and $b.PyProject -and (Test-Path $b.PyProject)) {
+            $pyText = Get-Content $b.PyProject -Raw
+            if ($pyText -match '(?m)^version\s*=\s*"([^"]+)"') {
+                $bv = $Matches[1].Trim()
+                $versionFiles.Add((Get-RepoRelativePath $b.PyProject))
+            }
+        }
+        if (-not $bv -and (Test-Path $b.VersionFile)) {
+            $bv = (Get-Content $b.VersionFile -Raw).Trim()
+            if ($bv) { $versionFiles.Add((Get-RepoRelativePath $b.VersionFile)) }
+        }
+        if (-not $bv) {
+            $gitVer = Get-LatestGitNumericVersion
+            $bv = if ($gitVer) { $gitVer } else { "1.0.0" }
+        }
+        $entries.Add([PSCustomObject]@{ Type = "Bundle"; Label = "Bundle"; Version = $bv; Extra = "" })
+    }
+
+    foreach ($aux in $Targets.AuxFiles) {
+        $rel = Get-RepoRelativePath $aux.Path
+        if ($versionFiles -contains $rel) { continue }
+        if ($aux.Kind -eq "PackageJson") {
+            $p = Get-Content $aux.Path -Raw | ConvertFrom-Json
+            $av = [string](Get-Prop $p "version")
+            if ($av) {
+                $entries.Add([PSCustomObject]@{ Type = "Aux"; Label = $aux.Label; Version = $av; Extra = "" })
+                $versionFiles.Add($rel)
+            }
+        } elseif ($aux.Kind -eq "PyProject") {
+            $pyText = Get-Content $aux.Path -Raw
+            if ($pyText -match '(?m)^version\s*=\s*"([^"]+)"') {
+                $entries.Add([PSCustomObject]@{ Type = "Aux"; Label = $aux.Label; Version = $Matches[1].Trim(); Extra = "" })
+                $versionFiles.Add($rel)
+            }
+        }
     }
 
     $distinct = @($entries | ForEach-Object { $_.Version } | Select-Object -Unique)
@@ -357,6 +543,40 @@ function Set-RepoVersions {
         $gUpdated = [regex]::Replace($gText, '(versionCode\s*=?\s*)\d+', "`${1}$newCode", 1)
         $gUpdated = [regex]::Replace($gUpdated, '(versionName\s*=?\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
         Write-Utf8File -Path $a.GradleFile -Content $gUpdated
+
+        foreach ($wm in $a.WearModules) {
+            $wText = Get-Content $wm.GradleFile -Raw
+            $wOldVer = if ($wText -match 'versionName\s*=?\s*"([^"]+)"') { $Matches[1].Trim() } else { "" }
+            $wOldCode = if ($wText -match 'versionCode\s*=?\s*(\d+)') { [int]$Matches[1] } else { 0 }
+            $wNewCode = if ($wOldVer -ne $NewVersion) { $wOldCode + 1 } else { $wOldCode }
+            $wUpdated = [regex]::Replace($wText, '(versionCode\s*=?\s*)\d+', "`${1}$wNewCode", 1)
+            $wUpdated = [regex]::Replace($wUpdated, '(versionName\s*=?\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
+            Write-Utf8File -Path $wm.GradleFile -Content $wUpdated
+        }
+    }
+
+    foreach ($u in $Targets.Unity) {
+        $uText = Get-Content $u.SettingsPath -Raw
+        $oldVer = if ($uText -match '(?m)^\s*bundleVersion:\s*(\S+)') { $Matches[1].Trim() } else { "" }
+        $oldCode = if ($uText -match '(?m)^\s*AndroidBundleVersionCode:\s*(\d+)') { [int]$Matches[1] } else { 1 }
+        $newCode = if ($oldVer -ne $NewVersion) { $oldCode + 1 } else { $oldCode }
+        $uUpdated = [regex]::Replace($uText, '(?m)^(\s*bundleVersion:\s*)\S+', "`${1}$NewVersion", 1)
+        if ($uUpdated -match '(?m)^\s*AndroidBundleVersionCode:\s*\d+') {
+            $uUpdated = [regex]::Replace($uUpdated, '(?m)^(\s*AndroidBundleVersionCode:\s*)\d+', "`${1}$newCode", 1)
+        }
+        Write-Utf8File -Path $u.SettingsPath -Content $uUpdated
+    }
+
+    foreach ($g in $Targets.Godot) {
+        $gText = Get-Content $g.ProjectFile -Raw
+        if ($gText -match '(?m)^config/version="[^"]*"') {
+            $gUpdated = [regex]::Replace($gText, '(?m)^(config/version=)"[^"]*"', "`${1}`"$NewVersion`"", 1)
+        } elseif ($gText -match '(?m)^config/name=.*$') {
+            $gUpdated = [regex]::Replace($gText, '(?m)^(config/name=.*)$', "`$1`nconfig/version=`"$NewVersion`"", 1)
+        } else {
+            $gUpdated = $gText + "`nconfig/version=`"$NewVersion`"`n"
+        }
+        Write-Utf8File -Path $g.ProjectFile -Content $gUpdated
     }
 
     foreach ($c in $Targets.Chrome) {
@@ -377,6 +597,32 @@ function Set-RepoVersions {
         Write-Utf8File -Path $web.PackageJson -Content $pUpdated
     }
 
+    foreach ($b in $Targets.Bundle) {
+        if ($b.PackageJson -and (Test-Path $b.PackageJson)) {
+            $pText = Get-Content $b.PackageJson -Raw
+            $pUpdated = [regex]::Replace($pText, '("version"\s*:\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
+            Write-Utf8File -Path $b.PackageJson -Content $pUpdated
+        } elseif ($b.PyProject -and (Test-Path $b.PyProject)) {
+            $pyText = Get-Content $b.PyProject -Raw
+            $pyUpdated = [regex]::Replace($pyText, '(?m)^(version\s*=\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
+            Write-Utf8File -Path $b.PyProject -Content $pyUpdated
+        } else {
+            Write-Utf8File -Path $b.VersionFile -Content "$NewVersion`n"
+        }
+    }
+
+    foreach ($aux in $Targets.AuxFiles) {
+        if ($aux.Kind -eq "PackageJson") {
+            $pText = Get-Content $aux.Path -Raw
+            $pUpdated = [regex]::Replace($pText, '("version"\s*:\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
+            Write-Utf8File -Path $aux.Path -Content $pUpdated
+        } elseif ($aux.Kind -eq "PyProject") {
+            $pyText = Get-Content $aux.Path -Raw
+            $pyUpdated = [regex]::Replace($pyText, '(?m)^(version\s*=\s*)"[^"]+"', "`${1}`"$NewVersion`"", 1)
+            Write-Utf8File -Path $aux.Path -Content $pyUpdated
+        }
+    }
+
     Write-Ok "Updated all detected component versions to $NewVersion."
 }
 
@@ -389,7 +635,7 @@ function New-PosixZipFromDirectory {
     $baseFull = (Resolve-Path $SourceDir).Path.TrimEnd('\', '/')
     $zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $files = Get-ChildItem -Path $baseFull -Recurse -File | Sort-Object FullName
+        $files = Get-ChildItem -Path $baseFull -Recurse -File -Force | Sort-Object FullName
         foreach ($file in $files) {
             $relPath = $file.FullName.Substring($baseFull.Length).TrimStart('\', '/') -replace '\\', '/'
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
@@ -427,17 +673,40 @@ function Build-WindowsTarget {
         if ($LASTEXITCODE -ne 0) { throw "Windows Release build failed ($($Target.BuildScript))" }
     }
 
-    if ($UseExisting -and (Test-Path (Join-Path $Target.Dir "$($Target.InstallerBase).exe"))) {
-        Copy-Item -Path (Join-Path $Target.Dir "$($Target.InstallerBase).exe") -Destination $destSetup -Force
+    $existingCandidates = @(
+        (Join-Path $Target.Dir "$($Target.InstallerBase).exe"),
+        (Join-Path $Target.Dir "dist\$($Target.InstallerBase).exe")
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if ($UseExisting -and $existingCandidates) {
+        if ((Resolve-Path $existingCandidates).Path -ne (Resolve-Path $destSetup -ErrorAction SilentlyContinue)) {
+            Copy-Item -Path $existingCandidates -Destination $destSetup -Force
+        }
     }
     else {
         $instInfo = Get-Command $Target.InstallerScript
-        $instArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Target.InstallerScript, "-OutputDir", $DistDir)
+        $instArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Target.InstallerScript)
+        if ($instInfo.Parameters.ContainsKey("OutputDir")) {
+            $instArgs += @("-OutputDir", $DistDir)
+        }
         if ($instInfo.Parameters.ContainsKey("Version") -and $TargetVersion) {
             $instArgs += @("-Version", $TargetVersion)
         }
+        if ($instInfo.Parameters.ContainsKey("SkipAppBuild") -and ($UseExisting -or $Target.BuildScript)) {
+            $instArgs += "-SkipAppBuild"
+        }
         & powershell @instArgs | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Windows installer build failed ($($Target.InstallerScript))" }
+
+        if (-not (Test-Path $destSetup)) {
+            $produced = @(
+                (Join-Path $Target.Dir "$($Target.InstallerBase).exe"),
+                (Join-Path $Target.Dir "dist\$($Target.InstallerBase).exe")
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($produced) {
+                Copy-Item -Path $produced -Destination $destSetup -Force
+            }
+        }
     }
 
     if (-not (Test-Path $destSetup)) {
@@ -455,6 +724,7 @@ function Build-AndroidTarget {
         [PSCustomObject]$Target,
         [string]$DistDir,
         [string]$AndroidVersion,
+        [string]$WearVersion = "",
         [switch]$UseExisting,
         [switch]$ForceNative
     )
@@ -463,6 +733,7 @@ function Build-AndroidTarget {
     $androidRoot = $Target.Dir
     $apkDir = Join-Path $androidRoot "app\build\outputs\apk\release"
     $destApk = Join-Path $DistDir "$RepoName-Android-v$AndroidVersion.apk"
+    $outputs = New-Object System.Collections.Generic.List[string]
 
     if (-not $UseExisting) {
         $nativeScript = Join-Path $androidRoot "scripts\build-aether-android.ps1"
@@ -481,6 +752,10 @@ function Build-AndroidTarget {
                 if (Test-Path (Join-Path $candidate "bin\java.exe")) { $env:JAVA_HOME = $candidate; break }
             }
         }
+        if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\java.exe"))) {
+            $javaBin = Join-Path $env:JAVA_HOME "bin"
+            if ($env:PATH -notlike "*$javaBin*") { $env:PATH = "$javaBin;$env:PATH" }
+        }
         if (-not $env:ANDROID_HOME -and -not $env:ANDROID_SDK_ROOT) {
             foreach ($candidate in @((Join-Path $env:LOCALAPPDATA "Android\Sdk"), "C:\Android\sdk")) {
                 if (Test-Path $candidate) { $env:ANDROID_HOME = $candidate; break }
@@ -496,11 +771,16 @@ function Build-AndroidTarget {
             if ($cached) { $cached } else { (Get-Command gradle -ErrorAction Stop).Source }
         }
 
+        $gradleTasks = @(":app:assembleRelease")
+        foreach ($wm in $Target.WearModules) {
+            $gradleTasks += ":$($wm.Name):assembleRelease"
+        }
+
         Push-Location $androidRoot
         try {
             Remove-Item Env:\ANDROID_PREFS_ROOT -ErrorAction SilentlyContinue
-            & $gradleExe :app:assembleRelease --no-build-cache --no-watch-fs | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "Android Gradle assembleRelease failed with exit code $LASTEXITCODE" }
+            & $gradleExe @gradleTasks --no-daemon --no-build-cache --no-watch-fs | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Android Gradle $($gradleTasks -join ' ') failed with exit code $LASTEXITCODE" }
         }
         finally {
             Pop-Location
@@ -523,7 +803,161 @@ function Build-AndroidTarget {
     Copy-Item -Path $sourceApk -Destination $destApk -Force
     $sizeMb = [Math]::Round((Get-Item $destApk).Length / 1MB, 2)
     Write-Ok "Android Release APK ready ($sizeMb MB): $destApk"
-    return $destApk
+    $outputs.Add($destApk)
+
+    foreach ($wm in $Target.WearModules) {
+        $wearDir = Join-Path $androidRoot "$($wm.Name)\build\outputs\apk\release"
+        $wearSrc = @(
+            (Join-Path $wearDir "$($wm.Name)-release.apk"),
+            (Join-Path $wearDir "$($wm.Name)-release-unsigned.apk")
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $wearSrc) {
+            $fb = Get-ChildItem -Path $wearDir -Filter "*.apk" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($fb) { $wearSrc = $fb.FullName }
+        }
+        if ($wearSrc) {
+            $wVer = if ($WearVersion) { $WearVersion } else { $AndroidVersion }
+            $wLabel = if ($wm.Name -eq "wear-relay") { "WearRelay" } else { "Wear" }
+            $destWear = Join-Path $DistDir "$RepoName-$wLabel-v$wVer.apk"
+            Copy-Item -Path $wearSrc -Destination $destWear -Force
+            $wSizeMb = [Math]::Round((Get-Item $destWear).Length / 1MB, 2)
+            Write-Ok "Android $wLabel APK ready ($wSizeMb MB): $destWear"
+            $outputs.Add($destWear)
+        }
+    }
+
+    return $outputs.ToArray()
+}
+
+function Build-UnityTarget {
+    param(
+        [PSCustomObject]$Target,
+        [string]$DistDir,
+        [string]$UnityVersion,
+        [switch]$UseExisting
+    )
+
+    Write-Step "Packaging Unity ($RepoName v$UnityVersion)..."
+    $outputs = New-Object System.Collections.Generic.List[string]
+    $buildsRoot = Join-Path $Target.Dir "Builds"
+
+    if ($Target.WinBuildScript) {
+        $winCmd = Get-Command $Target.WinBuildScript
+        $hasSkipUnity = $winCmd.Parameters.ContainsKey("SkipUnityBuild")
+        $runWinBuild = (-not $UseExisting)
+
+        if ($UseExisting -and $hasSkipUnity) {
+            $existingWinExe = Get-ChildItem -Path $buildsRoot -Filter "*.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notlike "UnityCrashHandler*" } | Select-Object -First 1
+            $existingZip = Get-ChildItem -Path $buildsRoot -Filter "*-Win64.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $existingZip -and $existingWinExe) {
+                $runWinBuild = $true
+            }
+        }
+
+        if ($runWinBuild) {
+            $bArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Target.WinBuildScript)
+            if ($winCmd.Parameters.ContainsKey("Configuration")) { $bArgs += @("-Configuration", "Release") }
+            if ($winCmd.Parameters.ContainsKey("NoDeploy")) { $bArgs += "-NoDeploy" }
+            if ($UseExisting -and $hasSkipUnity) { $bArgs += "-SkipUnityBuild" }
+            & powershell @bArgs | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Unity Windows build failed ($($Target.WinBuildScript))" }
+        }
+
+        $winZip = Get-ChildItem -Path $buildsRoot -Filter "*-Win64.zip" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($winZip) {
+            $destWinZip = Join-Path $DistDir $winZip.Name
+            Copy-Item -Path $winZip.FullName -Destination $destWinZip -Force
+            $sizeMb = [Math]::Round((Get-Item $destWinZip).Length / 1MB, 2)
+            Write-Ok "Unity Win64 ZIP ready ($sizeMb MB): $destWinZip"
+            $outputs.Add($destWinZip)
+        }
+        else {
+            $winSubdir = @((Join-Path $buildsRoot "Windows"), (Join-Path $buildsRoot "Win64")) |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($winSubdir -and (Get-ChildItem -Path $winSubdir -Filter "*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "UnityCrashHandler*" })) {
+                $stageDir = Join-Path $env:TEMP "xPackage-Stage\$RepoName\unity-win64"
+                if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
+                New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+                & robocopy $winSubdir $stageDir /MIR /XD "*_BackUpThisFolder_ButDontShipItWithYourGame" "*_BurstDebugInformation_DoNotShip" /XF "*.pdb" /NFL /NDL /NJH /NJS /NP | Out-Null
+                if ($LASTEXITCODE -ge 8) { throw "robocopy failed staging Unity Windows build" }
+                $destWinZip = Join-Path $DistDir "$RepoName-v$UnityVersion-Win64.zip"
+                New-PosixZipFromDirectory -SourceDir $stageDir -ZipPath $destWinZip
+                $sizeMb = [Math]::Round((Get-Item $destWinZip).Length / 1MB, 2)
+                Write-Ok "Unity Win64 ZIP ready ($sizeMb MB): $destWinZip"
+                $outputs.Add($destWinZip)
+            }
+            elseif (-not $Target.AndroidBuildScript) {
+                throw "Unity Win64 build/ZIP not found in $buildsRoot. Run without -SkipBuild."
+            }
+        }
+    }
+
+    if ($Target.AndroidBuildScript) {
+        if (-not $UseExisting) {
+            $andCmd = Get-Command $Target.AndroidBuildScript
+            $aArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Target.AndroidBuildScript)
+            if ($andCmd.Parameters.ContainsKey("Configuration")) { $aArgs += @("-Configuration", "Release") }
+            & powershell @aArgs | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Unity Android build failed ($($Target.AndroidBuildScript))" }
+        }
+        $apkSrc = Get-ChildItem -Path (Join-Path $buildsRoot "Android") -Filter "*.apk" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($apkSrc) {
+            $destApk = Join-Path $DistDir "$RepoName-Android-v$UnityVersion.apk"
+            Copy-Item -Path $apkSrc.FullName -Destination $destApk -Force
+            $sizeMb = [Math]::Round((Get-Item $destApk).Length / 1MB, 2)
+            Write-Ok "Unity Android APK ready ($sizeMb MB): $destApk"
+            $outputs.Add($destApk)
+        } elseif ($outputs.Count -eq 0) {
+            throw "Unity Android APK not found in $(Join-Path $buildsRoot 'Android'). Run without -SkipBuild."
+        }
+    }
+
+    if ($outputs.Count -eq 0) {
+        throw "No Unity build artifacts found in $buildsRoot. Run without -SkipBuild."
+    }
+    return $outputs.ToArray()
+}
+
+function Build-GodotTarget {
+    param(
+        [PSCustomObject]$Target,
+        [string]$DistDir,
+        [string]$GodotVersion,
+        [switch]$UseExisting
+    )
+
+    Write-Step "Packaging Godot ($RepoName v$GodotVersion)..."
+    if (-not $UseExisting -and $Target.BuildScript) {
+        $bInfo = Get-Command $Target.BuildScript
+        if ($bInfo.Parameters.ContainsKey("ValidateOnly")) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $Target.BuildScript -ValidateOnly | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Godot validation failed ($($Target.BuildScript))" }
+        }
+    }
+
+    $stageRoot = Join-Path $env:TEMP "xPackage-Stage\$RepoName\godot"
+    if (Test-Path $stageRoot) { Remove-Item -Path $stageRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
+
+    $robocopyArgs = @(
+        $Target.Dir,
+        $stageRoot,
+        "/MIR",
+        "/XD", ".git", ".godot", ".idea", ".vs", ".vscode", "dist", "Builds", "build", "Logs", "logs", "Backups",
+        "/XF", ".package.ps1", ".build.ps1", ".gitignore", "*.log", "*.tmp", "*.bak", ".env*", "settings.json",
+        "/NFL", "/NDL", "/NJH", "/NJS", "/NP"
+    )
+    & robocopy @robocopyArgs | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed while staging Godot bundle (exit code $LASTEXITCODE)" }
+
+    $destZip = Join-Path $DistDir "$RepoName-v$GodotVersion.zip"
+    New-PosixZipFromDirectory -SourceDir $stageRoot -ZipPath $destZip
+    $sizeMb = [Math]::Round((Get-Item $destZip).Length / 1MB, 2)
+    Write-Ok "Godot release bundle ZIP ready ($sizeMb MB): $destZip"
+    return $destZip
 }
 
 function Build-ChromeTarget {
@@ -731,6 +1165,122 @@ function Build-WebTarget {
     return $destZip
 }
 
+function Build-BundleTarget {
+    param(
+        [PSCustomObject]$Target,
+        [string]$DistDir,
+        [string]$BundleVersion,
+        [switch]$UseExisting
+    )
+
+    Write-Step "Packaging Release Bundle ($RepoName v$BundleVersion)..."
+
+    if (-not $UseExisting) {
+        if ($Target.PackageJson -and (Test-Path $Target.PackageJson)) {
+            $pkg = Get-Content $Target.PackageJson -Raw | ConvertFrom-Json
+            $scripts = Get-Prop $pkg "scripts"
+            if (Get-Prop $scripts "check") {
+                Push-Location $Target.Dir
+                try {
+                    & npm run check | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw "npm run check failed." }
+                }
+                finally {
+                    Pop-Location
+                }
+            }
+        }
+
+        $psFiles = @(Get-ChildItem -Path $Target.Dir -Filter "*.ps1" -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\(\.git|dist|build|node_modules|\.venv|Backups)\\' -and $_.Name -ne ".package.ps1" })
+        if ($psFiles.Count -gt 0) {
+            $pwshExe = Get-Command pwsh -ErrorAction SilentlyContinue
+            foreach ($psf in $psFiles) {
+                $t = $null; $e = $null
+                [void][System.Management.Automation.Language.Parser]::ParseFile($psf.FullName, [ref]$t, [ref]$e)
+                if ($e -and $e.Count -gt 0) {
+                    if ($pwshExe) {
+                        $quoted = $psf.FullName.Replace("'", "''")
+                        $chkScript = "`$t=`$null;`$e=`$null;[void][System.Management.Automation.Language.Parser]::ParseFile('$quoted',[ref]`$t,[ref]`$e);if(`$e.Count -gt 0){exit 1}"
+                        $null = Invoke-QuietNative { & $pwshExe.Source -NoProfile -Command $chkScript }
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "PowerShell syntax error in $($psf.FullName): $($e[0].Message)"
+                        }
+                    } else {
+                        throw "PowerShell syntax error in $($psf.FullName): $($e[0].Message)"
+                    }
+                }
+            }
+            Write-Ok "Validated $($psFiles.Count) PowerShell script(s)."
+        }
+
+        $pyFiles = @(Get-ChildItem -Path $Target.Dir -Filter "*.py" -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\(\.git|dist|build|node_modules|\.venv|venv|__pycache__|Backups)\\' })
+        if ($pyFiles.Count -gt 0) {
+            $pyExe = Get-Command python -ErrorAction SilentlyContinue
+            if (-not $pyExe) { $pyExe = Get-Command py -ErrorAction SilentlyContinue }
+            if ($pyExe) {
+                $pyArgs = if ($pyExe.Name -eq "py.exe") { @("-3", "-B", "-m", "py_compile") } else { @("-B", "-m", "py_compile") }
+                $pyPaths = @($pyFiles | ForEach-Object { $_.FullName })
+                & $pyExe.Source @pyArgs @pyPaths | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "Python syntax check failed." }
+                Write-Ok "Validated $($pyFiles.Count) Python file(s)."
+            }
+        }
+    }
+
+    $stageRoot = Join-Path $env:TEMP "xPackage-Stage\$RepoName\bundle"
+    if (Test-Path $stageRoot) { Remove-Item -Path $stageRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
+
+    $excludeDirPattern = '(^|[\\/])(\.git|\.idea|\.vs|\.vscode|\.run|\.artifacts|\.claude|\.codegraph|\.playwright-mcp|node_modules|\.venv|venv|__pycache__|\.pytest_cache|dist|build|artifacts|Backups|Certs|certs|secrets|credentials|data|Logs|logs|tmp)([\\/]|$)'
+    $excludeFilePattern = '(^|[\\/])(\.package\.ps1|\.build[^\\/]*\.ps1|settings\.json|player_profile\.json|extension_key\.json|\.extension-key\.xml|cloudflare\.ini|\.env.*|.*credentials.*\.json|.*secret.*\.json|.*\.(pfx|key|pem|p12|jks|keystore|kdbx|db|sqlite|sqlite3|log|lnk|bak|tmp|crx))$'
+
+    $usedGit = $false
+    if ((Test-Path (Join-Path $Target.Dir ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        $relList = @(Invoke-QuietNative { & git -C $Target.Dir ls-files --cached --others --exclude-standard })
+        if ($LASTEXITCODE -eq 0) {
+            $usedGit = $true
+            foreach ($rel in $relList) {
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                if ($rel -match $excludeDirPattern -or $rel -match $excludeFilePattern) { continue }
+                $src = Join-Path $Target.Dir ($rel -replace '/', '\')
+                if (Test-Path $src -PathType Leaf) {
+                    $dst = Join-Path $stageRoot ($rel -replace '/', '\')
+                    $dstParent = Split-Path -Parent $dst
+                    if ($dstParent -and -not (Test-Path $dstParent)) {
+                        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                    }
+                    Copy-Item -Path $src -Destination $dst -Force
+                }
+            }
+        }
+        $global:LASTEXITCODE = 0
+    }
+
+    if (-not $usedGit) {
+        $robocopyArgs = @(
+            $Target.Dir,
+            $stageRoot,
+            "/MIR",
+            "/XD", ".git", ".idea", ".vs", ".vscode", ".run", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "artifacts", "Backups", "Certs", "certs", "secrets", "credentials", "data", "Logs", "logs", "tmp",
+            "/XF", ".package.ps1", ".build*.ps1", ".env*", "settings.json", "player_profile.json", "extension_key.json", ".extension-key.xml", "cloudflare.ini", "*credentials*.json", "*secret*.json", "*.pfx", "*.key", "*.pem", "*.p12", "*.jks", "*.keystore", "*.kdbx", "*.db", "*.sqlite*", "*.log", "*.lnk", "*.bak", "*.tmp", "*.crx",
+            "/NFL", "/NDL", "/NJH", "/NJS", "/NP"
+        )
+        & robocopy @robocopyArgs | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "robocopy failed while staging release bundle (exit code $LASTEXITCODE)" }
+    }
+
+    $stagedCount = @(Get-ChildItem -Path $stageRoot -Recurse -File -Force).Count
+    if ($stagedCount -eq 0) { throw "No releasable files found in $RepoName after filtering secrets and build artifacts." }
+
+    $destZip = Join-Path $DistDir "$RepoName-v$BundleVersion.zip"
+    New-PosixZipFromDirectory -SourceDir $stageRoot -ZipPath $destZip
+    $sizeText = if ((Get-Item $destZip).Length -ge 1MB) { "$([Math]::Round((Get-Item $destZip).Length / 1MB, 2)) MB" } else { "$([Math]::Round((Get-Item $destZip).Length / 1KB, 1)) KB" }
+    Write-Ok "Release bundle ZIP ready ($sizeText, $stagedCount files): $destZip"
+    return $destZip
+}
+
 function Write-ChecksumsAndNotes {
     param(
         [string]$DistDir,
@@ -771,12 +1321,24 @@ function Write-ChecksumsAndNotes {
 "@)
     }
 
-    $apkFile = $ArtifactPaths | Where-Object { $_ -like "*.apk" } | Select-Object -First 1
-    if ($apkFile) {
-        $fn = Split-Path -Leaf $apkFile
+    $winZipFile = $ArtifactPaths | Where-Object { $_ -like "*-Win64.zip" } | Select-Object -First 1
+    if ($winZipFile) {
+        $fn = Split-Path -Leaf $winZipFile
+        $installSections.Add(@"
+### Windows (Portable Archive)
+1. Download ``$fn`` and extract it to a folder.
+2. Run the executable inside the extracted folder.
+"@)
+    }
+
+    $apkFiles = @($ArtifactPaths | Where-Object { $_ -like "*.apk" })
+    if ($apkFiles.Count -gt 0) {
+        $apkList = ($apkFiles | ForEach-Object { "- ``$(Split-Path -Leaf $_)``" }) -join "`n"
         $installSections.Add(@"
 ### Android
-1. Download ``$fn`` on your Android device.
+$apkList
+
+1. Download the APK file on your Android device (or Wear OS watch via ADB).
 2. Open the APK file (enable **Install unknown apps** if prompted).
 "@)
     }
@@ -801,6 +1363,16 @@ function Write-ChecksumsAndNotes {
 ### VS Code / Antigravity Extension
 1. Download ``$fn``.
 2. Open Extensions -> ``...`` -> **Install from VSIX...** (or run ``code --install-extension $fn``).
+"@)
+    }
+
+    $bundleZip = $ArtifactPaths | Where-Object { $_ -like "*.zip" -and $_ -notlike "*-Chrome-*.zip" -and $_ -notlike "*-Win64.zip" } | Select-Object -First 1
+    if ($bundleZip) {
+        $fn = Split-Path -Leaf $bundleZip
+        $installSections.Add(@"
+### Release Archive
+1. Download ``$fn`` and extract it.
+2. See ``README.md`` in the extracted archive for setup and usage instructions.
 "@)
     }
 
@@ -836,16 +1408,16 @@ function Resolve-GitHubRepo {
     param([string]$ExplicitRepo)
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRepo)) { return $ExplicitRepo.Trim() }
     foreach ($remoteName in @("github", "origin")) {
-        $url = (& git -C $RepoRoot remote get-url $remoteName 2>$null)
+        $url = Invoke-QuietNative { & git -C $RepoRoot remote get-url $remoteName }
         if ($LASTEXITCODE -eq 0 -and $url) {
             $urlText = ($url | Out-String).Trim()
             if ($urlText -match 'github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$') { return $Matches[1] }
         }
     }
-    $ghRepo = (& gh repo view --json nameWithOwner -q .nameWithOwner 2>$null)
+    $ghRepo = Invoke-QuietNative { & gh repo view --json nameWithOwner -q .nameWithOwner }
     if ($LASTEXITCODE -eq 0 -and $ghRepo) { return ($ghRepo | Out-String).Trim() }
     $global:LASTEXITCODE = 0
-    throw "Could not determine GitHub repository. Pass -Repo owner/name."
+    return $null
 }
 
 function Invoke-GitVersionCommitAndPush {
@@ -901,7 +1473,7 @@ function Resolve-DiscussionCategory {
     if ($parts.Count -ne 2) { return $null }
 
     $gql = 'query($owner:String!, $name:String!) { repository(owner: $owner, name: $name) { hasDiscussionsEnabled discussionCategories(first: 20) { nodes { name } } } }'
-    $raw = & gh api graphql -F "owner=$($parts[0])" -F "name=$($parts[1])" -f "query=$gql" 2>$null
+    $raw = Invoke-QuietNative { & gh api graphql -F "owner=$($parts[0])" -F "name=$($parts[1])" -f "query=$gql" }
     $ok = ($LASTEXITCODE -eq 0 -and $raw)
     $global:LASTEXITCODE = 0
     if (-not $ok) { return $null }
@@ -961,7 +1533,7 @@ function Invoke-GitHubReleaseUpload {
     $existingRelease = $false
     $existingIsDraft = $false
     $existingAssetNames = @()
-    $releaseJsonRaw = & gh release view $ReleaseTag -R $GitHubRepo --json assets,isDraft 2>$null
+    $releaseJsonRaw = Invoke-QuietNative { & gh release view $ReleaseTag -R $GitHubRepo --json assets,isDraft }
     if ($LASTEXITCODE -eq 0 -and $releaseJsonRaw) {
         $existingRelease = $true
         $releaseObj = ($releaseJsonRaw | Out-String) | ConvertFrom-Json
@@ -1090,7 +1662,7 @@ function Invoke-GitHubReleaseUpload {
         }
     }
 
-    $viewJsonRaw = & gh release view $ReleaseTag -R $GitHubRepo --json url,isDraft 2>$null
+    $viewJsonRaw = Invoke-QuietNative { & gh release view $ReleaseTag -R $GitHubRepo --json url,isDraft }
     if ($LASTEXITCODE -eq 0 -and $viewJsonRaw) {
         $viewObj = ($viewJsonRaw | Out-String) | ConvertFrom-Json
         if (Get-Prop $viewObj "url") { $releaseUrl = [string](Get-Prop $viewObj "url") }
@@ -1112,7 +1684,7 @@ function Invoke-GitHubReleaseUpload {
             if ($publishNow -notmatch '^(n|no)$') {
                 & gh release edit $ReleaseTag -R $GitHubRepo --draft=false --discussion-category $resolvedCategory | Out-Host
                 if ($LASTEXITCODE -ne 0) { throw "gh release edit failed while publishing with discussion." }
-                $viewPublishedRaw = & gh release view $ReleaseTag -R $GitHubRepo --json url,isDraft 2>$null
+                $viewPublishedRaw = Invoke-QuietNative { & gh release view $ReleaseTag -R $GitHubRepo --json url,isDraft }
                 if ($LASTEXITCODE -eq 0 -and $viewPublishedRaw) {
                     $pubObj = ($viewPublishedRaw | Out-String) | ConvertFrom-Json
                     if (Get-Prop $pubObj "url") { $releaseUrl = [string](Get-Prop $pubObj "url") }
@@ -1137,7 +1709,7 @@ function Invoke-GitHubReleaseUpload {
 # Main Execution
 # ==============================================================================
 $targets = Discover-RepoTargets
-$hasAnyTarget = ($targets.Windows.Count + $targets.Android.Count + $targets.Chrome.Count + $targets.VSCode.Count + $targets.Web.Count) -gt 0
+$hasAnyTarget = ($targets.Windows.Count + $targets.Android.Count + $targets.Chrome.Count + $targets.VSCode.Count + $targets.Web.Count + $targets.Unity.Count + $targets.Godot.Count + $targets.Bundle.Count) -gt 0
 if (-not $hasAnyTarget) {
     Write-Warn "No buildable release targets detected in $RepoName."
     return
@@ -1185,7 +1757,7 @@ elseif (-not $NoPrompt -and -not $SkipBuild -and [Environment]::UserInteractive)
 if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = $verInfo.Primary }
 
 [string[]]$selectedTargets = if ($Only -contains "All") {
-    @("Windows", "Android", "Chrome", "VSCode", "Web")
+    @("Windows", "Android", "Chrome", "VSCode", "Web", "Unity", "Godot", "Bundle")
 } else {
     @($Only | Select-Object -Unique)
 }
@@ -1217,14 +1789,32 @@ if ($selectedTargets -contains "Windows") {
 if ($selectedTargets -contains "Android") {
     foreach ($a in $targets.Android) {
         $aVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Android" } | Select-Object -First 1).Version
-        $builtThisRun.Add((Build-AndroidTarget -Target $a -DistDir $OutputDir -AndroidVersion $aVer -UseExisting:$SkipBuild -ForceNative:$RebuildNative))
+        $wVerEntry = $verInfo.Entries | Where-Object { $_.Type -eq "AndroidWear" } | Select-Object -First 1
+        $wVer = if ($wVerEntry) { $wVerEntry.Version } else { $aVer }
+        foreach ($aa in @(Build-AndroidTarget -Target $a -DistDir $OutputDir -AndroidVersion $aVer -WearVersion $wVer -UseExisting:$SkipBuild -ForceNative:$RebuildNative)) {
+            if ($aa) { $builtThisRun.Add($aa) }
+        }
+    }
+}
+if ($selectedTargets -contains "Unity") {
+    foreach ($u in $targets.Unity) {
+        $uVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Unity" } | Select-Object -First 1).Version
+        foreach ($ua in @(Build-UnityTarget -Target $u -DistDir $OutputDir -UnityVersion $uVer -UseExisting:$SkipBuild)) {
+            if ($ua) { $builtThisRun.Add($ua) }
+        }
+    }
+}
+if ($selectedTargets -contains "Godot") {
+    foreach ($g in $targets.Godot) {
+        $gVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Godot" } | Select-Object -First 1).Version
+        $builtThisRun.Add((Build-GodotTarget -Target $g -DistDir $OutputDir -GodotVersion $gVer -UseExisting:$SkipBuild))
     }
 }
 if ($selectedTargets -contains "Chrome") {
     foreach ($c in $targets.Chrome) {
         $cVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Chrome" } | Select-Object -First 1).Version
-        foreach ($ca in (Build-ChromeTarget -Target $c -DistDir $OutputDir -ChromeVersion $cVer -CreateCrx:$PackCrx)) {
-            $builtThisRun.Add($ca)
+        foreach ($ca in @(Build-ChromeTarget -Target $c -DistDir $OutputDir -ChromeVersion $cVer -CreateCrx:$PackCrx)) {
+            if ($ca) { $builtThisRun.Add($ca) }
         }
     }
 }
@@ -1238,6 +1828,12 @@ if ($selectedTargets -contains "Web") {
     foreach ($web in $targets.Web) {
         $webVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Web" } | Select-Object -First 1).Version
         $builtThisRun.Add((Build-WebTarget -Target $web -DistDir $OutputDir -WebVersion $webVer -UseExisting:$SkipBuild))
+    }
+}
+if ($selectedTargets -contains "Bundle") {
+    foreach ($b in $targets.Bundle) {
+        $bVer = ($verInfo.Entries | Where-Object { $_.Type -eq "Bundle" } | Select-Object -First 1).Version
+        $builtThisRun.Add((Build-BundleTarget -Target $b -DistDir $OutputDir -BundleVersion $bVer -UseExisting:$SkipBuild))
     }
 }
 
@@ -1269,9 +1865,10 @@ elseif ($didBumpVersion -and -not $NoPrompt -and [Environment]::UserInteractive)
 $resolvedRepo = Resolve-GitHubRepo -ExplicitRepo $Repo
 
 if ($Upload) {
+    if (-not $resolvedRepo) { throw "Could not determine GitHub repository. Pass -Repo owner/name." }
     Invoke-GitHubReleaseUpload -ReleaseTag $Tag -GitHubRepo $resolvedRepo -NotesPath $meta.NotesPath -UploadFiles $uploadAssets -IsDraft:$Draft -IsPrerelease:$Prerelease -Category $DiscussionCategory -SkipDiscussion:$NoDiscussion -AllowOverwrite:$Overwrite -AutoApprove:$Yes
 }
-elseif (-not $NoPrompt -and [Environment]::UserInteractive) {
+elseif (-not $NoPrompt -and [Environment]::UserInteractive -and $resolvedRepo) {
     Write-Host ""
     $askUpload = Read-Host "Publish Release '$Tag' to GitHub ($resolvedRepo) now? [Y/n] (or 'd' for Draft)"
     if ($askUpload -notmatch '^(n|no)$') {
@@ -1284,7 +1881,7 @@ elseif (-not $NoPrompt -and [Environment]::UserInteractive) {
         Write-Host "  .\.package.ps1 -SkipBuild -Upload -Overwrite" -ForegroundColor White
     }
 }
-else {
+elseif ($resolvedRepo) {
     Write-Host "`nTo upload to GitHub later without rebuilding:" -ForegroundColor Cyan
     Write-Host "  .\.package.ps1 -SkipBuild -Upload -Draft" -ForegroundColor White
     Write-Host "  .\.package.ps1 -SkipBuild -Upload -Overwrite" -ForegroundColor White
