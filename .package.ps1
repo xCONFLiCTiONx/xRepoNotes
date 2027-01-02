@@ -1866,7 +1866,7 @@ $resolvedRepo = Resolve-GitHubRepo -ExplicitRepo $Repo
 
 if ($Upload) {
     if (-not $resolvedRepo) { throw "Could not determine GitHub repository. Pass -Repo owner/name." }
-    Invoke-GitHubReleaseUpload -ReleaseTag $Tag -GitHubRepo $resolvedRepo -NotesPath $meta.NotesPath -UploadFiles $uploadAssets -IsDraft:$Draft -IsPrerelease:$Prerelease -Category $DiscussionCategory -SkipDiscussion:$NoDiscussion -AllowOverwrite:$Overwrite -AutoApprove:$Yes
+    Invoke-GitHubReleaseUpload -ReleaseTag $Tag -GitHubRepo $resolvedRepo -NotesPath $meta.NotesPath -UploadFiles $uploadAssets -IsDraft:$Draft -IsPrerelease:$Prerelease -Category $DiscussionCategory -SkipDiscussion:$NoDiscussion -AllowOverwrite:$Overwrite -AutoApprove:($Yes -or $NoPrompt)
 }
 elseif (-not $NoPrompt -and [Environment]::UserInteractive -and $resolvedRepo) {
     Write-Host ""
